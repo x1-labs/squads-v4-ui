@@ -96,6 +96,8 @@ import {
 import { DELEGATION_PROGRAM_ID_LIST } from './lib/delegation/accounts';
 import { VESTING_PROGRAM_ID_LIST } from './lib/vesting/pdas';
 import { WARP_BRIDGE_PROGRAM_ID } from './lib/warpBridge/accounts';
+import { BURN_LEDGER_PROGRAM_ID } from './lib/burnLedger/values';
+import { BurnLedgerBurnSummary } from './components/instructions/summaries/BurnLedgerBurnSummary';
 
 // Import IDLs
 import squadsV4Idl from './lib/idls/squads-v4.json';
@@ -104,6 +106,7 @@ import tokenProgramIdl from './lib/idls/token_program.json';
 import stakePoolIdl from './lib/idls/stake_pool.json';
 import warpBridgeIdl from './lib/idls/warp_bridge.json';
 import vestingIdl from './lib/idls/vesting.json';
+import burnLedgerIdl from './lib/idls/burn_ledger.json';
 import { getNativeSymbol } from '@/lib/network';
 import { getRpcUrl } from '@/hooks/useSettings';
 // Stake program IDL is registered but uses custom parsing
@@ -662,6 +665,22 @@ registry.register({
     claim_yield: {
       summary: VestingClaimSummary,
       tags: { label: 'Claim Yield', color: 'cyan', variant: 'subtle' },
+    },
+  },
+});
+
+// ============================================
+// Burn Ledger (x1-labs/xnt-burn)
+// ============================================
+// Burns XNT to the incinerator and records each burn. Same ID on mainnet and testnet.
+registry.register({
+  programId: BURN_LEDGER_PROGRAM_ID,
+  name: 'Burn Ledger',
+  idl: burnLedgerIdl,
+  instructions: {
+    burn: {
+      summary: BurnLedgerBurnSummary,
+      tags: { label: 'Burn', color: 'red', variant: 'subtle' },
     },
   },
 });
