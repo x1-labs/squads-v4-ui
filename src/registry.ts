@@ -6,6 +6,7 @@
 import { registry } from './lib/registry';
 import { XntTransferSummary } from './components/instructions/summaries/XntTransferSummary';
 import { SplTransferSummary } from './components/instructions/summaries/SplTransferSummary';
+import { TokenMintSummary } from './components/instructions/summaries/TokenMintSummary';
 import { MemoSummary } from './components/instructions/summaries/MemoSummary';
 import { StakePoolDepositSummary } from './components/instructions/summaries/StakePoolDepositSummary';
 import { StakePoolWithdrawSummary } from './components/instructions/summaries/StakePoolWithdrawSummary';
@@ -252,6 +253,11 @@ registry.register({
       tags: { label: 'Token Transfer', color: 'purple', variant: 'subtle' },
     },
     MintTo: {
+      summary: TokenMintSummary,
+      tags: { label: 'Mint Tokens', color: 'green', variant: 'subtle' },
+    },
+    MintToChecked: {
+      summary: TokenMintSummary,
       tags: { label: 'Mint Tokens', color: 'green', variant: 'subtle' },
     },
     Burn: {

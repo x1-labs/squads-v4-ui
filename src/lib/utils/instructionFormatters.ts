@@ -10,6 +10,7 @@ export function formatInstructionTitle(instructionName: string): string {
   const specialCases: Record<string, string> = {
     transferchecked: 'Transfer Checked',
     mintto: 'Mint To',
+    minttochecked: 'Mint To Checked',
     burnfrom: 'Burn From',
     initializemint: 'Initialize Mint',
     initializeaccount: 'Initialize Account',
