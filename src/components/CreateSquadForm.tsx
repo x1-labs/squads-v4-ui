@@ -16,7 +16,7 @@ import { toast } from 'sonner';
 import { isPublickey } from '@/lib/isPublickey';
 import { ValidationRules, useSquadForm } from '@/lib/hooks/useSquadForm';
 import { useMultisigData } from '@/hooks/useMultisigData';
-import { useMultisigAddress } from '@/hooks/useMultisigAddress';
+import { useSquadConfig } from '@/hooks/useSquadConfig';
 import { signSendAndConfirmV0 } from '@/lib/transaction/signSendAndConfirm';
 import { toastSteps } from '@/lib/transaction/toastSteps';
 import { Link } from 'react-router-dom';
@@ -39,7 +39,7 @@ export default function CreateSquadForm({}: {}) {
   const { publicKey, connected } = wallet;
 
   const { connection, programId } = useMultisigData();
-  const { setMultisigAddress } = useMultisigAddress();
+  const { addSquad } = useSquadConfig();
   const validationRules = getValidationRules();
 
   const { formState, handleChange, handleAddMember, onSubmit } = useSquadForm<{
@@ -91,7 +91,8 @@ export default function CreateSquadForm({}: {}) {
       onStep: toastSteps({}, 'create'),
     });
 
-    setMultisigAddress.mutate(multisig.toBase58());
+    // Select it too: the success message says that the new squad is the active one.
+    addSquad.mutate({ address: multisig.toBase58(), name: '', select: true });
 
     return { signature, multisig: multisig.toBase58() };
   }

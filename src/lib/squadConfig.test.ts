@@ -28,6 +28,14 @@ describe('withSquad', () => {
     });
   });
 
+  test('selects a new or saved squad when asked to', () => {
+    const [first, second] = [saved('First'), saved('Second')];
+    const both = { squads: [first, second], selectedSquad: second.address };
+    const config = { squads: [first], selectedSquad: first.address };
+    assert.deepEqual(withSquad(config, second, true), both);
+    assert.deepEqual(withSquad({ ...both, selectedSquad: first.address }, second, true), both);
+  });
+
   test('selects the squad when none is selected', () => {
     const first = saved('First');
     const empty = { squads: [], selectedSquad: null };

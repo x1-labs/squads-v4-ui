@@ -25,13 +25,13 @@ export function parseSquadConfig(stored: string | null): SquadConfig {
 }
 
 /**
- * Adds a squad, and selects it if none is selected. A squad that is already
- * saved is left as it is, so it keeps its name.
+ * Adds a squad, and selects it if none is selected or `select` asks for it. A
+ * squad that is already saved is left as it is, so it keeps its name.
  */
-export function withSquad(config: SquadConfig, squad: SavedSquad): SquadConfig {
+export function withSquad(config: SquadConfig, squad: SavedSquad, select = false): SquadConfig {
   const isSaved = config.squads.some((s) => s.address === squad.address);
   return {
     squads: isSaved ? config.squads : [...config.squads, squad],
-    selectedSquad: config.selectedSquad ?? squad.address,
+    selectedSquad: select ? squad.address : (config.selectedSquad ?? squad.address),
   };
 }
