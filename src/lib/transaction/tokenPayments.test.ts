@@ -13,12 +13,16 @@ import {
   createAssociatedTokenAccountInstruction,
   createBurnInstruction,
   createCloseAccountInstruction,
+  createHarvestWithheldTokensToMintInstruction,
   createMintToCheckedInstruction,
   createMintToInstruction,
+  createRecoverNestedInstruction,
   createSetAuthorityInstruction,
   createTransferCheckedInstruction,
   createTransferCheckedWithFeeInstruction,
   createTransferInstruction,
+  createWithdrawWithheldTokensFromAccountsInstruction,
+  createWithdrawWithheldTokensFromMintInstruction,
   getAccountLen,
   getAssociatedTokenAddressSync,
 } from '@solana/spl-token';
@@ -90,17 +94,20 @@ const paidBy = (...instructions: TransactionInstruction[]) =>
 
 describe('tokenDestinations', () => {
   test('finds the token account of every instruction that pays into one', () => {
-    const [a, b, c, d, e] = Array.from({ length: 5 }, key);
+    const [a, b, c, d, e, f, g, h] = Array.from({ length: 8 }, key);
     const paid = paidBy(
       pay(a),
       createTransferCheckedInstruction(source, mint, b, vault, 5n, 0),
       createTransferCheckedWithFeeInstruction(source, mint, c, vault, 5n, 0, 1n),
       createMintToInstruction(mint, d, vault, 5n),
-      createMintToCheckedInstruction(mint, e, vault, 5n, 0, [], TOKEN_2022_PROGRAM_ID)
+      createMintToCheckedInstruction(mint, e, vault, 5n, 0, [], TOKEN_2022_PROGRAM_ID),
+      createWithdrawWithheldTokensFromMintInstruction(mint, f, vault),
+      createWithdrawWithheldTokensFromAccountsInstruction(mint, g, vault, [], [key()]),
+      createRecoverNestedInstruction(key(), mint, h, source, mint, vault)
     );
     assert.deepEqual(
       paid,
-      [a, b, c, d, e].map((k) => k.toBase58())
+      [a, b, c, d, e, f, g, h].map((k) => k.toBase58())
     );
   });
 
@@ -110,12 +117,6 @@ describe('tokenDestinations', () => {
       keys: pay(planted).keys,
       data: pay(planted).data,
     });
-    // Same extension as TransferCheckedWithFee, but it only collects fees.
-    const withheld = new TransactionInstruction({
-      programId: TOKEN_2022_PROGRAM_ID,
-      keys: createTransferCheckedInstruction(source, mint, planted, vault, 5n, 0).keys,
-      data: Buffer.from([26, 3]),
-    });
     assert.deepEqual(
       paidBy(
         SystemProgram.transfer({ fromPubkey: vault, toPubkey: planted, lamports: 5 }),
@@ -124,10 +125,25 @@ describe('tokenDestinations', () => {
         createSetAuthorityInstruction(source, vault, AuthorityType.CloseAccount, planted),
         createCloseAccountInstruction(source, planted, vault),
         unknown,
-        withheld
+        // Same extension as TransferCheckedWithFee, but it moves fees to the mint.
+        createHarvestWithheldTokensToMintInstruction(mint, [planted])
       ),
       []
     );
+  });
+
+  // The app shows only the name of these, so it cannot tell which account gets tokens.
+  test('lists every writable account of a token instruction that it cannot read', () => {
+    for (const tag of [27, 37, 42, 255]) {
+      const unread = new TransactionInstruction({
+        programId: TOKEN_2022_PROGRAM_ID,
+        keys: pay(planted).keys,
+        data: Buffer.from([tag, 7]),
+      });
+      const [found] = tokenDestinations([compile([unread])], new Map());
+      assert.ok(found.some((d) => d.account === planted.toBase58()));
+      assert.ok(found.every((d) => /cannot read/.test(d.problem!)));
+    }
   });
 
   test('lists an account once per message, however often it is paid', () => {
@@ -220,6 +236,43 @@ describe('tokenDestinations', () => {
       const close = createCloseAccountInstruction(vaultAta, vault, vault);
       assert.match(problems([close, pay(vaultAta)])[0][0]!, /closes this token account/);
       assert.deepEqual(problems([close, recreate, pay(vaultAta)]), [[null]]);
+    });
+
+    test('does not trust a nested account that was emptied', () => {
+      const recover = createRecoverNestedInstruction(vaultAta, mint, key(), source, mint, vault);
+      assert.match(problems([recover, pay(vaultAta)])[0].at(-1)!, /closes this token account/);
+    });
+
+    // It could pass the vault's signature on to the token program.
+    test('does not trust an account that another program may write to', () => {
+      const call = (isWritable: boolean, programId = key()) =>
+        new TransactionInstruction({
+          programId,
+          keys: [
+            { pubkey: vault, isSigner: true, isWritable: true },
+            { pubkey: vaultAta, isSigner: false, isWritable },
+          ],
+          data: Buffer.from([1]),
+        });
+      assert.match(problems([call(true), pay(vaultAta)])[0][0]!, /runs the program/);
+      assert.match(problems([call(true)], [pay(vaultAta)])[1][0]!, /runs the program/);
+      assert.deepEqual(problems([call(true), recreate, pay(vaultAta)]), [[null]]);
+      assert.deepEqual(problems([call(true), pay(planted)]), [[null]]);
+      assert.deepEqual(problems([call(false)], [pay(vaultAta)]), [[], [null]]);
+      // The payment makes the account writable for every instruction of its message.
+      assert.match(problems([call(false), pay(vaultAta)])[0][0]!, /runs the program/);
+      assert.deepEqual(problems([call(true, SystemProgram.programId), pay(vaultAta)]), [[null]]);
+    });
+
+    test('lists an account that another program may write to and that could not be read', () => {
+      const hidden = key();
+      const call = new TransactionInstruction({
+        programId: key(),
+        keys: [{ pubkey: hidden, isSigner: false, isWritable: true }],
+        data: Buffer.from([1]),
+      });
+      const [found] = tokenDestinations([compile([call], [table([hidden])])], new Map());
+      assert.match(found[0].problem!, /was not loaded/);
     });
 
     test('keeps a payment before the change apart from one after it', () => {

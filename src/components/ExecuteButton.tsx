@@ -91,11 +91,14 @@ const ExecuteButton = ({
       const payments = await readTokenPayments(connection, destinations).catch(() => null);
       return { signedPrograms, payments };
     },
-    // Owners can change, so never open the dialog with the ones from last time.
     gcTime: 0,
+    // Coming back from the wallet's window must not disable Execute for a moment.
+    refetchOnWindowFocus: false,
   });
-  const signedPrograms = signatureCheck.data?.signedPrograms;
-  const payments = signatureCheck.data?.payments;
+  // Owners can change, so never show the ones from the last time the dialog was open.
+  const isChecked = signatureCheck.isSuccess && !signatureCheck.isFetching;
+  const signedPrograms = isChecked ? signatureCheck.data.signedPrograms : undefined;
+  const payments = isChecked ? signatureCheck.data.payments : undefined;
   const usesMemberSignature = !!signedPrograms && signedPrograms.length > 0;
   const hasConsent =
     !member || (!!signedPrograms && consentCovers(consent, member, signedPrograms));

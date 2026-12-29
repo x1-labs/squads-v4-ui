@@ -16,7 +16,14 @@ import {
   TransferFeeInstruction,
 } from '@solana/spl-token';
 import * as multisig from '@sqds/multisig';
-import { PublicKey } from '@solana/web3.js';
+import {
+  AddressLookupTableProgram,
+  ComputeBudgetProgram,
+  PublicKey,
+  StakeProgram,
+  SystemProgram,
+  VoteProgram,
+} from '@solana/web3.js';
 import type { AccountInfo, Connection } from '@solana/web3.js';
 import { getMultipleAccountsInfoChunked } from '../proposals';
 import { loadSquadsTransaction } from '../squadsAccounts';
@@ -48,6 +55,9 @@ export interface TokenPayment {
   settled: boolean;
 }
 
+/** Data of the associated token program's instruction that empties a nested account. */
+const RECOVER_NESTED = 2;
+
 /** Position of the token account that an instruction of a token program pays into. */
 function destinationIndex(data: ArrayLike<number>): number | null {
   switch (data[0]) {
@@ -58,11 +68,40 @@ function destinationIndex(data: ArrayLike<number>): number | null {
     case TokenInstruction.TransferChecked:
       return 2;
     case TokenInstruction.TransferFeeExtension:
-      return data[1] === TransferFeeInstruction.TransferCheckedWithFee ? 2 : null;
+      switch (data[1]) {
+        case TransferFeeInstruction.TransferCheckedWithFee:
+          return 2;
+        case TransferFeeInstruction.WithdrawWithheldTokensFromMint:
+        case TransferFeeInstruction.WithdrawWithheldTokensFromAccounts:
+          return 1;
+        default:
+          return null;
+      }
     default:
       return null;
   }
 }
+
+/**
+ * Token instructions that can move tokens, of which this app reads only the name:
+ * confidential transfers, their fees, confidential mint and burn, and `Batch`.
+ */
+const UNREAD_TOKEN_TAGS = [27, 37, 42, 255];
+
+/**
+ * Programs that never touch a token account. Any other one could pass on the
+ * vault's signature and give away an account that it may write to.
+ */
+const HARMLESS_PROGRAMS = new Set([
+  SystemProgram.programId.toBase58(),
+  StakeProgram.programId.toBase58(),
+  VoteProgram.programId.toBase58(),
+  ComputeBudgetProgram.programId.toBase58(),
+  AddressLookupTableProgram.programId.toBase58(),
+  'BPFLoaderUpgradeab1e11111111111111111111111',
+  'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr',
+  'Memo1UhkJRfHyvLMcVucJwxXeuD728EqVDDwQDxFMNo',
+]);
 
 /** What an instruction of a token program does to the owner of its first account, if anything. */
 function ownerChange(data: Uint8Array | number[]): string | null {
@@ -115,43 +154,60 @@ export function tokenDestinations(
         }
       };
 
+      const pay = (position: number, problem: string | null = null) =>
+        list(at(position).pubkey, at(position).unresolved ?? problem);
+      const change = (position: number, reason: string) => {
+        const { pubkey, unresolved } = at(position);
+        // It could be any account, also one that is paid later.
+        if (unresolved) return list(pubkey, unresolved);
+        createdFor.delete(pubkey.toBase58());
+        changed.set(pubkey.toBase58(), reason);
+      };
+      const writable = Array.from(accountIndexes, (_, position) => position).filter(
+        (position) => at(position).isWritable
+      );
+
       if (unknownProgram) {
         list(
           program,
           `The program of an instruction is not known, so it can pay anyone. ${unknownProgram}`
         );
-        continue;
-      }
-      // [payer, account, wallet, ...]. It fails unless the account ends up as the
-      // wallet's associated token account, so it settles the owner again.
-      if (program.equals(ASSOCIATED_TOKEN_PROGRAM_ID)) {
+      } else if (program.equals(ASSOCIATED_TOKEN_PROGRAM_ID) && data[0] === RECOVER_NESTED) {
+        // [nested account, nested mint, destination, ...]
+        pay(2);
+        change(0, 'An earlier instruction in this proposal closes this token account.');
+      } else if (program.equals(ASSOCIATED_TOKEN_PROGRAM_ID)) {
+        // [payer, account, wallet, ...]. It fails unless the account ends up as the
+        // wallet's associated token account, so it settles the owner again.
         const account = at(1).pubkey.toBase58();
         const wallet = at(2);
         if (wallet.unresolved) {
-          createdFor.delete(account);
-          changed.set(
-            account,
+          change(
+            1,
             `This proposal creates this token account for a wallet that is not known. ${wallet.unresolved}`
           );
         } else {
           createdFor.set(account, wallet.pubkey.toBase58());
           changed.delete(account);
         }
-        continue;
-      }
-      if (!program.equals(TOKEN_PROGRAM_ID) && !program.equals(TOKEN_2022_PROGRAM_ID)) continue;
-
-      const change = ownerChange(data);
-      const position = change ? 0 : destinationIndex(data);
-      if (position === null) continue;
-      const { pubkey, unresolved } = at(position);
-      if (unresolved) {
-        list(pubkey, unresolved);
-      } else if (change) {
-        createdFor.delete(pubkey.toBase58());
-        changed.set(pubkey.toBase58(), change);
-      } else {
-        list(pubkey, null);
+      } else if (program.equals(TOKEN_PROGRAM_ID) || program.equals(TOKEN_2022_PROGRAM_ID)) {
+        const reason = ownerChange(data);
+        const position = destinationIndex(data);
+        if (reason) change(0, reason);
+        if (position !== null) pay(position);
+        if (UNREAD_TOKEN_TAGS.includes(data[0])) {
+          for (const each of writable) {
+            pay(each, 'An instruction that this app cannot read can pay into this account.');
+            change(each, 'An instruction that this app cannot read can change this account.');
+          }
+        }
+      } else if (!HARMLESS_PROGRAMS.has(program.toBase58())) {
+        for (const each of writable) {
+          change(
+            each,
+            `An earlier instruction in this proposal runs the program ${program.toBase58()}, which can change who owns this token account.`
+          );
+        }
       }
     }
     return [...found.values()];
