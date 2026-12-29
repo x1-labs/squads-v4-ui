@@ -10,6 +10,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useAccess } from '@/hooks/useAccess';
 import { toast } from 'sonner';
 import { submitBatchExecutes } from '@/lib/transaction/batchExecutes';
+import { panelSteps, type PanelStep } from '@/lib/transaction/toastSteps';
 import { planBatchExecutes } from '@/lib/transaction/batchPlan';
 import { PublicKey } from '@solana/web3.js';
 import { LeftOutReason, leftOutById, leftOutMessage } from './leftOut';
@@ -24,7 +25,7 @@ import {
   Zap,
 } from 'lucide-react';
 
-type ProgressStep = 'preparing' | 'signing' | 'sending' | 'confirming' | 'done' | 'error';
+type ProgressStep = PanelStep | 'sending' | 'done' | 'error';
 
 interface Progress {
   currentStep: ProgressStep;
@@ -84,7 +85,7 @@ export function BatchExecutePanel() {
           multisigAddress,
           programId,
           wallet,
-          (step) => setProgress({ currentStep: step })
+          panelSteps((step) => setProgress({ currentStep: step }), 'batch-executes')
         );
 
         setProgress({ currentStep: 'done' });
@@ -123,6 +124,8 @@ export function BatchExecutePanel() {
         return 'Sending transaction...';
       case 'confirming':
         return 'Confirming...';
+      case 'expired':
+        return 'The transaction expired in your wallet';
       case 'done':
         return 'Execution complete!';
       case 'error':

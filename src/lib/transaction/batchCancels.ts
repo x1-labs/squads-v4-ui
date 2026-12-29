@@ -3,7 +3,7 @@ import { PublicKey } from '@solana/web3.js';
 import type { Connection, TransactionInstruction } from '@solana/web3.js';
 import type { WalletContextState } from '@solana/wallet-adapter-react';
 import { signSendAndConfirm } from '~/lib/transaction/signSendAndConfirm';
-import type { SendStep } from '~/lib/transaction/signSendAndConfirm';
+import type { StepReporter } from '~/lib/transaction/signSendAndConfirm';
 
 /**
  * Batch cancel multiple Approved proposals in a single transaction, one
@@ -20,7 +20,7 @@ export async function submitBatchCancels(
   multisigPda: string,
   programId: PublicKey,
   wallet: WalletContextState,
-  onStep?: (step: SendStep) => void
+  onStep?: StepReporter
 ): Promise<string> {
   if (!wallet.publicKey || !wallet.signTransaction) {
     throw new Error('Wallet must be connected');

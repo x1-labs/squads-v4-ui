@@ -3,6 +3,7 @@ import { PublicKey, TransactionMessage } from '@solana/web3.js';
 import type { Connection, TransactionInstruction } from '@solana/web3.js';
 import type { WalletContextState } from '@solana/wallet-adapter-react';
 import { signSendAndConfirmV0 } from '~/lib/transaction/signSendAndConfirm';
+import type { StepReporter } from '~/lib/transaction/signSendAndConfirm';
 import { addMemoToInstructions } from '~/lib/utils/memoInstruction';
 import { withProposal } from '~/lib/transaction/proposalInstructions';
 import {
@@ -14,11 +15,6 @@ export interface BatchProposalItem {
   instructions: TransactionInstruction[];
   vaultIndex: number;
   label: string;
-}
-
-export interface BatchProgress {
-  currentStep: 'preparing' | 'signing' | 'sending' | 'confirming' | 'done' | 'error';
-  error?: string;
 }
 
 /**
@@ -33,14 +29,14 @@ export async function submitBatchProposal(
   programId: PublicKey,
   wallet: WalletContextState,
   approve: boolean,
-  onProgress: (progress: BatchProgress) => void,
+  onStep: StepReporter,
   memo?: string
 ): Promise<void> {
   if (!wallet.publicKey || !wallet.signTransaction) {
     throw new Error('Wallet must be connected');
   }
 
-  onProgress({ currentStep: 'preparing' });
+  onStep('preparing');
 
   const multisigInfo = await multisig.accounts.Multisig.fromAccountAddress(
     // @ts-ignore
@@ -135,8 +131,6 @@ export async function submitBatchProposal(
     writableAccounts: [new PublicKey(multisigPda), transactionPda, proposalPda],
     label: `BatchProposal(${allInstructions.length} ops)`,
     tooLargeHint: 'Remove some operations and try again.',
-    onStep: (step) => onProgress({ currentStep: step }),
+    onStep,
   });
-
-  onProgress({ currentStep: 'done' });
 }

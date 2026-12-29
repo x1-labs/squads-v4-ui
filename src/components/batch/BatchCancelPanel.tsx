@@ -11,12 +11,12 @@ import { useCanVote } from '@/hooks/useAccess';
 import { toast } from 'sonner';
 import { submitBatchCancels } from '@/lib/transaction/batchCancels';
 import { getMultipleAccountsInfoChunked } from '@/lib/proposals';
-import type { SendStep } from '@/lib/transaction/signSendAndConfirm';
+import { panelSteps, type PanelStep } from '@/lib/transaction/toastSteps';
 import { PublicKey } from '@solana/web3.js';
 import * as multisig from '@sqds/multisig';
 import { X, Trash2, Ban, Layers, Loader2, CheckCircle2, XCircle } from 'lucide-react';
 
-type ProgressStep = SendStep | 'done' | 'error';
+type ProgressStep = PanelStep | 'done' | 'error';
 
 interface Progress {
   currentStep: ProgressStep;
@@ -134,7 +134,7 @@ export function BatchCancelPanel() {
         multisigAddress,
         programId,
         wallet,
-        (step) => setProgress({ currentStep: step })
+        panelSteps((step) => setProgress({ currentStep: step }), 'batch-cancels')
       );
 
       setProgress({ currentStep: 'done' });
@@ -162,6 +162,8 @@ export function BatchCancelPanel() {
         return 'Please approve in your wallet...';
       case 'confirming':
         return 'Confirming...';
+      case 'expired':
+        return 'The transaction expired in your wallet';
       case 'done':
         return 'Cancel votes submitted!';
       case 'error':

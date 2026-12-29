@@ -27,3 +27,19 @@ export function toastSteps(
   report.signAgain = ({ signMs }) => askToSignAgain(id, signMs);
   return report;
 }
+
+/** `expired`: the signature came too late, and the "sign again?" question is open. */
+export type PanelStep = SendStep | 'expired';
+
+/**
+ * The same for a panel that shows the progress itself. A plain callback works
+ * too, but then nobody asks the user to sign again. `id` names the question.
+ */
+export function panelSteps(showStep: (step: PanelStep) => void, id: string): StepReporter {
+  const report: StepReporter = (step) => showStep(step);
+  report.signAgain = ({ signMs }) => {
+    showStep('expired');
+    return askToSignAgain(id, signMs);
+  };
+  return report;
+}

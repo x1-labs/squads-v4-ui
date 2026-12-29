@@ -10,6 +10,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useAccess, useCanVote } from '@/hooks/useAccess';
 import { toast } from 'sonner';
 import { submitBatchApprovals } from '@/lib/transaction/batchApprovals';
+import { panelSteps, type PanelStep } from '@/lib/transaction/toastSteps';
 import { planBatchApprovals } from '@/lib/transaction/batchPlan';
 import { NEEDS_VOTE } from '@/lib/transaction/proposalInstructions';
 import { PublicKey } from '@solana/web3.js';
@@ -25,7 +26,7 @@ import {
   FileCheck,
 } from 'lucide-react';
 
-type ProgressStep = 'preparing' | 'signing' | 'sending' | 'confirming' | 'done' | 'error';
+type ProgressStep = PanelStep | 'sending' | 'done' | 'error';
 
 interface Progress {
   currentStep: ProgressStep;
@@ -80,8 +81,13 @@ export function BatchApprovalPanel() {
       if (leftOut.length > 0) toast.warning(leftOutMessage(leftOut.length));
 
       if (ready.length > 0) {
-        await submitBatchApprovals(ready, connection, multisigAddress, programId, wallet, (step) =>
-          setProgress({ currentStep: step })
+        await submitBatchApprovals(
+          ready,
+          connection,
+          multisigAddress,
+          programId,
+          wallet,
+          panelSteps((step) => setProgress({ currentStep: step }), 'batch-approvals')
         );
 
         setProgress({ currentStep: 'done' });
@@ -117,6 +123,8 @@ export function BatchApprovalPanel() {
         return 'Sending transaction...';
       case 'confirming':
         return 'Confirming...';
+      case 'expired':
+        return 'The transaction expired in your wallet';
       case 'done':
         return 'Approvals submitted!';
       case 'error':

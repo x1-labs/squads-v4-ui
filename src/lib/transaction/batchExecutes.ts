@@ -3,7 +3,7 @@ import { PublicKey } from '@solana/web3.js';
 import type { Connection } from '@solana/web3.js';
 import type { WalletContextState } from '@solana/wallet-adapter-react';
 import { signSendAndConfirmV0 } from '~/lib/transaction/signSendAndConfirm';
-import type { SendStep } from '~/lib/transaction/signSendAndConfirm';
+import type { StepReporter } from '~/lib/transaction/signSendAndConfirm';
 import type { Execute } from '~/lib/transaction/executes';
 
 export interface ExecuteItem {
@@ -25,7 +25,7 @@ export async function submitBatchExecutes(
   multisigPda: string,
   programId: PublicKey,
   wallet: WalletContextState,
-  onStep?: (step: SendStep) => void
+  onStep?: StepReporter
 ): Promise<string> {
   if (!wallet.publicKey || !wallet.signTransaction) {
     throw new Error('Wallet must be connected');
