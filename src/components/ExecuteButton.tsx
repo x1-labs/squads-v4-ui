@@ -16,10 +16,14 @@ import { getPriorityFeeMicroLamports } from '../lib/transaction/priorityFee';
 import { describeSendError, signSendAndConfirmV0 } from '../lib/transaction/signSendAndConfirm';
 import { consentCovers, loadExecutes } from '../lib/transaction/executes';
 import type { SignatureConsent } from '../lib/transaction/executes';
+import { confirmTokenPayments, readTokenPayments } from '../lib/transaction/tokenPayments';
+import type { TokenDestination } from '../lib/transaction/tokenPayments';
 import { toastSteps } from '../lib/transaction/toastSteps';
 import { useTimeLockStatus } from '@/hooks/useTimeLockStatus';
 import { formatCountdown } from '@/lib/timeLock';
 import { MemberSignatureWarning } from './MemberSignatureWarning';
+import { TokenPaymentList } from './TokenPaymentList';
+import { askAboutTokenPayments } from './transactionQuestions';
 
 type ExecuteButtonProps = {
   multisigPda: string;
@@ -70,8 +74,9 @@ const ExecuteButton = ({
       member,
     });
 
-  // Programs that would get the member's own signature, looked up when the
-  // dialog opens. Undefined until known, which keeps Execute disabled.
+  // Programs that would get the member's own signature, and who gets the tokens,
+  // looked up when the dialog opens. Undefined until known, which keeps Execute
+  // disabled.
   const member = wallet.publicKey;
   const signatureCheck = useQuery({
     queryKey: [
@@ -79,9 +84,18 @@ const ExecuteButton = ({
       { rpcUrl, programId, multisigPda, transactionIndex, member: member?.toBase58() },
     ],
     enabled: isOpen && !!member,
-    queryFn: async () => (await prepare(member!)).signedPrograms,
+    queryFn: async () => {
+      const { executes, signedPrograms } = await prepare(member!);
+      const destinations = executes.flatMap((execute) => execute.destinations);
+      // Only shown here. Execute reads them again, and stops when it cannot.
+      const payments = await readTokenPayments(connection, destinations).catch(() => null);
+      return { signedPrograms, payments };
+    },
+    // Owners can change, so never open the dialog with the ones from last time.
+    gcTime: 0,
   });
-  const signedPrograms = signatureCheck.data;
+  const signedPrograms = signatureCheck.data?.signedPrograms;
+  const payments = signatureCheck.data?.payments;
   const usesMemberSignature = !!signedPrograms && signedPrograms.length > 0;
   const hasConsent =
     !member || (!!signedPrograms && consentCovers(consent, member, signedPrograms));
@@ -164,6 +178,18 @@ const ExecuteButton = ({
 
     console.log('[ExecuteButton] Built', executes.length, 'transaction(s) data');
 
+    // The owner of a token account can change after the approvals. Ask about all
+    // of them before the first transaction is sent.
+    const acceptedPayments = new Set<string>();
+    const confirmPayments = (destinations: TokenDestination[]) =>
+      confirmTokenPayments(
+        connection,
+        destinations,
+        (open) => askAboutTokenPayments(open, 'Execute'),
+        acceptedPayments
+      );
+    await confirmPayments(executes.flatMap((execute) => execute.destinations));
+
     // Each execute runs the full pipeline on its own: simulate to size compute
     // (the dialog's value is a floor the user can raise), fresh blockhash, sign,
     // rebroadcast until confirmed. Strictly in order — a batch's executes are
@@ -177,6 +203,8 @@ const ExecuteButton = ({
     for (let i = 0; i < executes.length; i++) {
       const position = executes.length > 1 ? ` ${i + 1} of ${executes.length}` : '';
       try {
+        // Signing the ones before it can have taken minutes.
+        if (i > 0) await confirmPayments(executes[i].destinations);
         signatures.push(
           await signSendAndConfirmV0(connection, wallet, [executes[i].instruction], {
             lookupTables: executes[i].lookupTableAccounts,
@@ -294,6 +322,10 @@ const ExecuteButton = ({
           onChange={(e) => setComputeUnitBudget(Number(e.target.value))}
           value={computeUnitBudget}
         />
+        {payments && payments.length > 0 && <TokenPaymentList payments={payments} />}
+        {payments === null && (
+          <p className="text-sm text-destructive">Could not read who gets the tokens.</p>
+        )}
         {member && usesMemberSignature && (
           <MemberSignatureWarning
             member={member.toBase58()}

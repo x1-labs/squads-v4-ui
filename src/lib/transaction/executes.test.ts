@@ -9,6 +9,11 @@ import {
   TransactionMessage,
 } from '@solana/web3.js';
 import type { AccountInfo, Connection } from '@solana/web3.js';
+import {
+  createAssociatedTokenAccountIdempotentInstruction,
+  createTransferInstruction,
+  getAssociatedTokenAddressSync,
+} from '@solana/spl-token';
 import * as multisig from '@sqds/multisig';
 import { createMemoInstruction } from '../utils/memoInstruction.ts';
 import { consentCovers, loadExecutes, programsSignedBy } from './executes.ts';
@@ -279,6 +284,36 @@ describe('loadExecutes', () => {
     ]);
     assert.equal(executes.length, 2);
     assert.deepEqual(signedPrograms, [attacker.toBase58()]);
+  });
+
+  test('gives each part of a batch its own token accounts', async () => {
+    const mint = key();
+    const source = getAssociatedTokenAddressSync(mint, vault, true);
+    const payeeAta = getAssociatedTokenAddressSync(mint, payee);
+    const planted = key();
+    const { executes } = await load([
+      [transactionPda, batch(4, 1)],
+      batchTransaction(1, [createTransferInstruction(source, key(), vault, 5n)]),
+      batchTransaction(2, [
+        createAssociatedTokenAccountIdempotentInstruction(vault, payeeAta, payee, mint),
+      ]),
+      batchTransaction(3, [
+        createTransferInstruction(source, payeeAta, vault, 5n),
+        createTransferInstruction(source, planted, vault, 5n),
+      ]),
+      batchTransaction(4, [payFrom(vault)]),
+    ]);
+    assert.deepEqual(
+      executes.map((e) => e.destinations.map((d) => [d.account, d.createdFor])),
+      [
+        [],
+        [
+          [payeeAta.toBase58(), payee.toBase58()],
+          [planted.toBase58(), null],
+        ],
+        [],
+      ]
+    );
   });
 
   test('fails when a transaction of the batch cannot be read', async () => {

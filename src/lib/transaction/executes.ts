@@ -8,6 +8,8 @@ import type {
 import { loadSquadsTransaction } from '../squadsAccounts';
 import type { SquadsTransaction } from '../squadsAccounts';
 import { spendingLimitAccountsForActions } from '../spendingLimits';
+import { tokenDestinations } from './tokenPayments';
+import type { TokenDestination } from './tokenPayments';
 
 export interface ExecuteTarget {
   connection: Connection;
@@ -22,6 +24,8 @@ export interface ExecuteTarget {
 export interface Execute {
   instruction: TransactionInstruction;
   lookupTableAccounts: AddressLookupTableAccount[];
+  /** The token accounts it pays into. */
+  destinations: TokenDestination[];
 }
 
 export interface PreparedExecutes {
@@ -87,6 +91,20 @@ export function consentCovers(
   );
 }
 
+/** `tokenDestinations` with the lookup tables that the executes already loaded. */
+function destinationsOf(
+  parts: {
+    message: multisig.generated.VaultTransactionMessage;
+    lookupTableAccounts: AddressLookupTableAccount[];
+  }[]
+): TokenDestination[][] {
+  const tables = parts.flatMap((part) => part.lookupTableAccounts);
+  return tokenDestinations(
+    parts.map((part) => part.message),
+    new Map(tables.map((t) => [t.key.toBase58(), { addresses: t.state.addresses }]))
+  );
+}
+
 /**
  * The execute instructions of an approved transaction. A Squads batch is read
  * to its end first, so the caller knows what every part does before it sends one.
@@ -110,7 +128,10 @@ export async function prepareExecutes(
       ),
       programId,
     });
-    return { executes: [{ instruction, lookupTableAccounts: [] }], signedPrograms: [] };
+    return {
+      executes: [{ instruction, lookupTableAccounts: [], destinations: [] }],
+      signedPrograms: [],
+    };
   }
 
   if (transaction.kind === 'vault') {
@@ -122,8 +143,9 @@ export async function prepareExecutes(
       programId,
     });
     const { message } = transaction.account;
+    const [destinations] = destinationsOf([{ message, ...execute }]);
     return {
-      executes: [execute],
+      executes: [{ ...execute, destinations }],
       signedPrograms: programsSignedBy(member, message, execute.lookupTableAccounts),
     };
   }
@@ -143,13 +165,19 @@ export async function prepareExecutes(
         }),
       ]);
       return {
-        execute,
+        ...execute,
+        message,
         signedPrograms: programsSignedBy(member, message, execute.lookupTableAccounts),
       };
     })
   );
+  const destinations = destinationsOf(parts);
   return {
-    executes: parts.map((part) => part.execute),
+    executes: parts.map(({ instruction, lookupTableAccounts }, i) => ({
+      instruction,
+      lookupTableAccounts,
+      destinations: destinations[i],
+    })),
     signedPrograms: [...new Set(parts.flatMap((part) => part.signedPrograms))],
   };
 }

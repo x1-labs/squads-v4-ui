@@ -5,6 +5,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 
 type Question<T> = {
   title: string;
+  /** Line breaks are kept. */
   text: string;
   /** Shown from left to right. The first one gets the focus, so put the safe one there. */
   choices: { label: string; value: T; variant?: ButtonProps['variant'] }[];
@@ -93,7 +94,7 @@ export const QuestionDialog = () => {
     >
       <DialogContent
         data-question=""
-        className="sm:max-w-[425px]"
+        className="max-h-[90vh] overflow-y-auto sm:max-w-[425px]"
         onCloseAutoFocus={returnFocus}
         // A click beside the dialog is not an answer.
         onInteractOutside={(event) => event.preventDefault()}
@@ -103,7 +104,9 @@ export const QuestionDialog = () => {
             <AlertTriangle className="h-5 w-5 shrink-0 text-amber-500" />
             {shown.title}
           </DialogTitle>
-          <DialogDescription>{shown.text}</DialogDescription>
+          <DialogDescription className="whitespace-pre-line [overflow-wrap:anywhere]">
+            {shown.text}
+          </DialogDescription>
         </DialogHeader>
         <div className="flex flex-wrap justify-end gap-2">
           {shown.choices.map((choice) => (

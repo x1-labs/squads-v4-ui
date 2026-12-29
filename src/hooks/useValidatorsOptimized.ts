@@ -3,6 +3,7 @@ import { useMultisigData } from '@/hooks/useMultisigData';
 import { fetchValidatorInfo, ValidatorInfo } from '@/lib/validators/validatorUtils';
 import { useKnownValidators } from './useKnownValidators';
 import { PublicKey } from '@solana/web3.js';
+import { isPublickey } from '@/lib/isPublickey';
 import { useEffect } from 'react';
 
 // This hook fetches only specific validators that we know about
@@ -73,6 +74,9 @@ export function useAddValidator() {
     }
 
     try {
+      if (!isPublickey(votePubkeyString)) {
+        throw new Error('Invalid vote account address');
+      }
       const votePubkey = new PublicKey(votePubkeyString);
       const info = await fetchValidatorInfo(connection, votePubkey);
       

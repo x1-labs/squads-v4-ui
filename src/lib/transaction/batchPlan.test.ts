@@ -1,7 +1,14 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Keypair, PublicKey, SystemProgram } from '@solana/web3.js';
-import type { AccountInfo, Connection } from '@solana/web3.js';
+import { Keypair, PublicKey, SystemProgram, TransactionMessage } from '@solana/web3.js';
+import type { AccountInfo, Connection, TransactionInstruction } from '@solana/web3.js';
+import {
+  ACCOUNT_SIZE,
+  AccountLayout,
+  TOKEN_PROGRAM_ID,
+  createTransferInstruction,
+  getAssociatedTokenAddressSync,
+} from '@solana/spl-token';
 import * as multisig from '@sqds/multisig';
 import {
   approvalStep,
@@ -31,9 +38,37 @@ interface Queued {
   cancelled?: PublicKey[];
   /** The wallet that the vault transaction spends from. */
   payer?: PublicKey;
+  /** What the vault transaction does, instead of a transfer by `payer`. */
+  instructions?: TransactionInstruction[];
+  /** The transactions in a Squads batch. */
+  parts?: TransactionInstruction[][];
 }
 
-function transactionData(kind: Kind, index: number, payer: PublicKey): Buffer {
+/** The stored message, compiled by the SDK exactly as a proposal's create does it. */
+function compile(instructions: TransactionInstruction[]) {
+  const bytes = multisig.utils.transactionMessageToMultisigTransactionMessageBytes({
+    message: new TransactionMessage({
+      payerKey: vault,
+      recentBlockhash: PublicKey.default.toBase58(),
+      instructions,
+    }) as any,
+    addressLookupTableAccounts: [],
+    vaultPda: vault,
+  });
+  const [message] = multisig.types.transactionMessageBeet.deserialize(Buffer.from(bytes));
+  return {
+    ...message,
+    instructions: message.instructions.map((ix) => ({
+      ...ix,
+      accountIndexes: Uint8Array.from(ix.accountIndexes),
+      data: Uint8Array.from(ix.data),
+    })),
+    addressTableLookups: [],
+  };
+}
+
+function transactionData(kind: Kind, index: number, tx: Queued): Buffer {
+  const { payer = vault, instructions, parts } = tx;
   const common = { multisig: squad, creator: other, index, bump: 255 };
   if (kind === 'config') {
     const actions = [{ __kind: 'ChangeThreshold' as const, newThreshold: 1 }];
@@ -41,14 +76,14 @@ function transactionData(kind: Kind, index: number, payer: PublicKey): Buffer {
   }
   const vaultArgs = { ...common, vaultIndex: 0, vaultBump: 254 };
   if (kind === 'batch') {
-    const counts = { size: 2, executedTransactionIndex: 0 };
+    const counts = { size: parts?.length ?? 0, executedTransactionIndex: 0 };
     return accounts.Batch.fromArgs({ ...vaultArgs, ...counts }).serialize()[0];
   }
   const signers = payer.equals(vault) ? [vault] : [vault, payer];
   return accounts.VaultTransaction.fromArgs({
     ...vaultArgs,
     ephemeralSignerBumps: new Uint8Array(),
-    message: {
+    message: (instructions && compile(instructions)) ?? {
       numSigners: signers.length,
       numWritableSigners: signers.length,
       numWritableNonSigners: 1,
@@ -65,16 +100,56 @@ function transactionData(kind: Kind, index: number, payer: PublicKey): Buffer {
   }).serialize()[0];
 }
 
+const mint = key();
+const payeeAta = getAssociatedTokenAddressSync(mint, other);
+// An address from a keypair somebody keeps, unlike an associated token account.
+const planted = key();
+const tokenAccounts: [PublicKey, PublicKey][] = [
+  [payeeAta, other],
+  [planted, other],
+];
+
+const pay = (to: PublicKey) =>
+  createTransferInstruction(getAssociatedTokenAddressSync(mint, vault, true), to, vault, 5n);
+
+function tokenAccountData(owner: PublicKey): Buffer {
+  const data = Buffer.alloc(ACCOUNT_SIZE);
+  AccountLayout.encode(
+    {
+      mint,
+      owner,
+      amount: 0n,
+      delegateOption: 0,
+      delegate: PublicKey.default,
+      state: 1,
+      isNativeOption: 0,
+      isNative: 0n,
+      delegatedAmount: 0n,
+      closeAuthorityOption: 0,
+      closeAuthority: PublicKey.default,
+    },
+    data
+  );
+  return data;
+}
+
 /** A chain on which the squad has these transactions, by index. */
 function chain(
   transactions: Record<number, Queued>,
-  { staleTransactionIndex = 0, timeLock = 0 } = {}
+  {
+    staleTransactionIndex = 0,
+    timeLock = 0,
+    /** Token accounts, by address, with their owner. */
+    tokenAccounts = [] as [PublicKey, PublicKey][],
+    /** An account that the RPC never returns. */
+    unreadable = null as PublicKey | null,
+  } = {}
 ) {
   const byAddress = new Map<string, AccountInfo<Buffer>>();
-  const put = (address: PublicKey, data: Buffer) =>
+  const put = (address: PublicKey, data: Buffer, owner = PROGRAM_ID) =>
     byAddress.set(address.toBase58(), {
       data,
-      owner: PROGRAM_ID,
+      owner,
       executable: false,
       lamports: 1,
       rentEpoch: 0,
@@ -98,8 +173,18 @@ function chain(
     const kind = tx.kind === undefined ? 'vault' : tx.kind;
     if (kind) {
       const [address] = multisig.getTransactionPda({ multisigPda: squad, index: BigInt(index) });
-      put(address, transactionData(kind, index, tx.payer ?? vault));
+      put(address, transactionData(kind, index, tx));
     }
+    tx.parts?.forEach((instructions, i) => {
+      const [address] = multisig.getBatchTransactionPda({
+        multisigPda: squad,
+        batchIndex: BigInt(index),
+        transactionIndex: i + 1,
+      });
+      const message = compile(instructions);
+      const part = { bump: 255, ephemeralSignerBumps: new Uint8Array(), message };
+      put(address, accounts.VaultBatchTransaction.fromArgs(part).serialize()[0]);
+    });
     if (tx.status) {
       const [address] = multisig.getProposalPda({
         multisigPda: squad,
@@ -123,7 +208,13 @@ function chain(
       );
     }
   }
-  const getAccountInfo = async (address: PublicKey) => byAddress.get(address.toBase58()) ?? null;
+  for (const [address, owner] of tokenAccounts) {
+    put(address, tokenAccountData(owner), TOKEN_PROGRAM_ID);
+  }
+  const getAccountInfo = async (address: PublicKey) => {
+    if (unreadable?.equals(address)) throw new Error('429 Too Many Requests');
+    return byAddress.get(address.toBase58()) ?? null;
+  };
   const connection = {
     getAccountInfo,
     getMultipleAccountsInfo: (addresses: PublicKey[]) => Promise.all(addresses.map(getAccountInfo)),
@@ -215,6 +306,34 @@ describe('planBatchExecutes', () => {
     assert.deepEqual(ready, [3]);
     assert.match(leftOut[1], /Squads batch/);
     assert.match(leftOut[2], /your own wallet/);
+  });
+
+  test('leaves out what pays into an account that can get another owner', async () => {
+    const { ready, leftOut } = await plan(
+      {
+        1: { status: 'Approved', instructions: [pay(payeeAta)] },
+        2: { status: 'Approved', instructions: [pay(payeeAta), pay(planted)] },
+        3: { status: 'Approved', instructions: [pay(key())] },
+      },
+      { tokenAccounts }
+    );
+    assert.deepEqual(ready, [1]);
+    assert.match(leftOut[2], /another owner\. Execute it on its own/);
+    assert.match(leftOut[3], /another owner/);
+  });
+
+  test('leaves out only the one whose token account cannot be read', async () => {
+    const { ready, leftOut } = await plan(
+      {
+        1: { status: 'Approved' },
+        2: { status: 'Approved', instructions: [pay(payeeAta)] },
+        3: { status: 'Approved', instructions: [pay(planted)] },
+      },
+      { tokenAccounts, unreadable: planted }
+    );
+    assert.deepEqual(ready, [1, 2]);
+    assert.deepEqual(Object.keys(leftOut), ['3']);
+    assert.match(leftOut[3], /Could not check who gets its tokens/);
   });
 
   test('fails when the proposals cannot be read', async () => {
@@ -316,6 +435,41 @@ describe('planBatchApprovals', () => {
     assert.match(leftOut[3], /no longer open/);
     assert.match(leftOut[4], /no longer exists/);
     assert.match(leftOut[5], /rejected/);
+  });
+
+  test('leaves out what pays into an account that can get another owner', async () => {
+    const { ready, leftOut } = await plan(
+      {
+        1: { status: 'Active', instructions: [pay(payeeAta)] },
+        2: { status: 'Active', instructions: [pay(planted)] },
+        3: { status: 'Active', kind: 'batch', parts: [[pay(payeeAta)], [pay(planted)]] },
+        4: { status: 'Active', kind: 'batch', parts: [[pay(payeeAta)], [pay(payeeAta)]] },
+      },
+      { tokenAccounts }
+    );
+    assert.deepEqual(ready, [
+      [1, 'Active'],
+      [4, 'Active'],
+    ]);
+    assert.match(leftOut[2], /another owner\. Open it and approve it on its own/);
+    assert.match(leftOut[3], /another owner/);
+  });
+
+  test('leaves out only the one whose payments cannot be read', async () => {
+    const [part] = multisig.getBatchTransactionPda({
+      multisigPda: squad,
+      batchIndex: 2n,
+      transactionIndex: 2,
+    });
+    const { ready, leftOut } = await plan(
+      {
+        1: { status: 'Active', instructions: [pay(payeeAta)] },
+        2: { status: 'Active', kind: 'batch', parts: [[pay(payeeAta)], [pay(payeeAta)]] },
+      },
+      { tokenAccounts, unreadable: part }
+    );
+    assert.deepEqual(ready, [[1, 'Active']]);
+    assert.match(leftOut[2], /Could not check who gets its tokens/);
   });
 
   test('fails when the proposals cannot be read', async () => {

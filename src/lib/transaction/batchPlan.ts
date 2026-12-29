@@ -6,6 +6,7 @@ import type { SquadsTransaction } from '../squadsAccounts';
 import { timeLockRemaining } from '../timeLock';
 import { prepareExecutes } from './executes';
 import type { Execute } from './executes';
+import { destinationsToApprove, paymentBlocker } from './tokenPayments';
 
 export interface BatchTarget {
   connection: Connection;
@@ -123,6 +124,11 @@ export async function planBatchExecutes<T extends { transactionIndex: number }>(
       });
       continue;
     }
+    const payment = await paymentBlocker(target.connection, () => executes[0].destinations);
+    if (payment) {
+      leftOut.push({ item, reason: `${payment} Execute it on its own.` });
+      continue;
+    }
     ready.push({ item, execute: executes[0] });
   }
   return { ready, leftOut };
@@ -167,10 +173,9 @@ export async function planBatchApprovals<
 
   const ready: T[] = [];
   const leftOut: LeftOut<T>[] = [];
-  items.forEach((item, k) => {
-    const { transaction, proposal, stale } = states[k];
+  const check = async (item: T, { transaction, proposal, stale }: QueuedState) => {
     const live = proposal?.status.__kind ?? 'None';
-    const blocker = (): string | null => {
+    const blocker = async (): Promise<string | null> => {
       if (!transaction) return GONE;
       if (!['None', 'Draft', 'Active'].includes(live)) {
         return `It is ${statusWord(proposal!)}, so it is no longer open for approval.`;
@@ -184,9 +189,16 @@ export async function planBatchApprovals<
       ) {
         return 'It is a Squads batch that was still a draft, so its contents could change. Open it to review and approve it.';
       }
-      return null;
+      const payment = await paymentBlocker(target.connection, () =>
+        destinationsToApprove(transaction, { ...target, transactionIndex: item.transactionIndex })
+      );
+      return payment && `${payment} Open it and approve it on its own.`;
     };
-    const reason = blocker();
+    return { live, reason: await blocker() };
+  };
+  const checks = await Promise.all(items.map((item, k) => check(item, states[k])));
+  items.forEach((item, k) => {
+    const { live, reason } = checks[k];
     if (reason) leftOut.push({ item, reason });
     else ready.push({ ...item, proposalStatus: live });
   });
