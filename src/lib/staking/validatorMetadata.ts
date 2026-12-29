@@ -1,4 +1,4 @@
-import { Connection, PublicKey, ParsedAccountData, VoteProgram } from '@solana/web3.js';
+import { Connection, PublicKey, type ParsedAccountData, VoteProgram } from '@solana/web3.js';
 import { cleanText, remoteImageUrl, websiteUrl } from '../untrustedMetadata';
 
 const CONFIG_PROGRAM_ID = new PublicKey('Config1111111111111111111111111111111111111');

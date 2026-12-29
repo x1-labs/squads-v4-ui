@@ -1,7 +1,7 @@
 import type { DecodedInstruction } from '../transaction/simpleDecoder';
 import { accountByName } from '../instructions/args';
 import { toBigInt } from '../utils/anchorValues';
-import { PreflightResult, emptyPreflight } from '../preflight';
+import { type PreflightResult, emptyPreflight } from '../preflight';
 
 /**
  * SPL Token / Token-2022 `MintTo` and `MintToChecked`: the mint authority

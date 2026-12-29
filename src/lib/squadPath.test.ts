@@ -25,7 +25,8 @@ describe('squadFromPath', () => {
       '/transactions',
       '/config/transactions',
       `/${squad.slice(0, 20)}`,
-      `/${squad}x`,
+      // One letter more can still be an address: some keys are shorter than 44 letters.
+      `/${squad}${squad}`,
       `/%20${squad}`,
       '/%E0%A4%A',
     ];
