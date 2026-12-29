@@ -1,4 +1,4 @@
-import { AccountInfo, PublicKey, TransactionMessage } from '@solana/web3.js';
+import { type AccountInfo, PublicKey, TransactionMessage } from '@solana/web3.js';
 import * as multisig from '@sqds/multisig';
 import { AccountLayout, TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from '@solana/spl-token';
 import type { VaultMessage } from './messageAccounts';

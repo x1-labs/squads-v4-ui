@@ -22,7 +22,7 @@
     }
   },
   "prBodyNotes": [
-    "Merging deploys the mainnet, testnet and Solana mainnet sites: Vercel builds production from every merge to main. No CI runs the unit tests, so run `yarn test` on this branch with Node 22 and check the Vercel previews first."
+    "Merging deploys the mainnet, testnet and Solana mainnet sites: Vercel builds production from every merge to main. Wait for the Tests workflow to pass and check the Vercel previews first."
   ],
   "packageRules": [
     {

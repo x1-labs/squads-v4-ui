@@ -1,9 +1,12 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { BN, BorshInstructionCoder } from '@coral-xyz/anchor';
+import anchor from '@coral-xyz/anchor';
 import { Keypair } from '@solana/web3.js';
 import { formatInstructionValue, formatNativeAmount, formatTokenAmount } from './formatters.ts';
+
+// Node 22 does not find `BN` as a named export of this CommonJS package.
+const { BN, BorshInstructionCoder } = anchor;
 
 describe('formatNativeAmount', () => {
   test('shows every digit', () => {

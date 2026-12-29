@@ -1,9 +1,12 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { BN, BorshInstructionCoder } from '@coral-xyz/anchor';
+import anchor from '@coral-xyz/anchor';
 import { Keypair } from '@solana/web3.js';
 import { checkAnchorData } from './anchorData.ts';
+
+// Node 22 does not find `BN` as a named export of this CommonJS package.
+const { BN, BorshInstructionCoder } = anchor;
 
 const loadIdl = (name: string) =>
   JSON.parse(readFileSync(new URL(`./${name}.json`, import.meta.url), 'utf8'));

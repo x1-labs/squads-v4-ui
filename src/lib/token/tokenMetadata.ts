@@ -8,7 +8,7 @@ import {
   TOKEN_PROGRAM_ID,
   ExtensionType,
   getExtensionData,
-  Mint,
+  type Mint,
 } from '@solana/spl-token';
 import { unpack } from '@solana/spl-token-metadata';
 import { getLoadRemoteImages } from '../remoteImagesSetting';
