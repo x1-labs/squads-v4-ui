@@ -170,6 +170,14 @@ function lockupInForce(lockup: any, clock: StakeClock): StakeLockup | undefined 
   return { unixTimestamp, epoch, custodian: lockup.custodian };
 }
 
+/**
+ * Never below zero: the reserve stored in an account can be higher than the rent
+ * that applied when it was staked, and then the inactive part comes out negative.
+ */
+function toNative(lamports: bigint): number {
+  return lamports > 0n ? Number(lamports) / LAMPORTS_PER_SOL : 0;
+}
+
 /** Null for an account that holds no stake (uninitialized). */
 function toStakeAccountInfo(
   pubkey: PublicKey,
@@ -207,7 +215,8 @@ function toStakeAccountInfo(
     stake.delegation.activationEpoch = '0';
     stakeActivation.status = 'active';
     stakeActivation.active = BigInt(stake.delegation.stake);
-    stakeActivation.inactive = BigInt(account.lamports) - stakeActivation.active;
+    stakeActivation.inactive =
+      BigInt(account.lamports) - stakeActivation.active - BigInt(meta.rentExemptReserve);
   } else if (
     isGenesisStake &&
     deactivationEpochStr &&
@@ -235,8 +244,8 @@ function toStakeAccountInfo(
     // about the deactivation cooldown.
     activationEpoch: parseEpoch(stake.delegation.activationEpoch),
     deactivationEpoch: parseEpoch(stake.delegation.deactivationEpoch),
-    activeStake: Number(stakeActivation.active / BigInt(LAMPORTS_PER_SOL)),
-    inactiveStake: Number(stakeActivation.inactive / BigInt(LAMPORTS_PER_SOL)),
+    activeStake: toNative(stakeActivation.active),
+    inactiveStake: toNative(stakeActivation.inactive),
   };
 }
 

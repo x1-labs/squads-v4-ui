@@ -431,7 +431,9 @@ export function WithdrawStakeDialog({
                     ) {
                       setAmount(lamportsToInput(getCloseWithdrawLamports(selectedAccountInfo)));
                     } else {
-                      setAmount(maxWithdrawable.toString());
+                      setAmount(
+                        lamportsToInput(BigInt(Math.floor(maxWithdrawable * LAMPORTS_PER_SOL)))
+                      );
                     }
                   }}
                   className="w-full"

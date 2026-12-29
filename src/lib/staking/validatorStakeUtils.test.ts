@@ -224,6 +224,26 @@ describe('stake activation state', () => {
     });
   });
 
+  test('active and inactive amounts keep their decimals', async () => {
+    const account = stakeAccount({
+      activationEpoch: U64_MAX,
+      stake: 1.2 * XNT,
+      extra: 0.345678901 * XNT,
+    });
+    const { activeStake, inactiveStake } = await only(account);
+    assert.equal(activeStake, 1.2);
+    assert.equal(inactiveStake, 0.345678901);
+  });
+
+  test('the inactive amount is not negative when the stored reserve is too high', async () => {
+    for (const activationEpoch of ['10', U64_MAX]) {
+      const account = stakeAccount({ activationEpoch, extra: -0.001 * XNT });
+      const { activeStake, inactiveStake } = await only(account);
+      assert.equal(activeStake, 5);
+      assert.equal(inactiveStake, 0);
+    }
+  });
+
   test('stake without a delegation is inactive', async () => {
     assert.deepEqual(await only(stakeAccount({})), {
       state: 'inactive',
@@ -251,8 +271,8 @@ describe('stake activation state', () => {
       assert.equal(expected.status, state);
       const actual = await only(account);
       assert.equal(actual.state, state);
-      assert.equal(actual.activeStake, Number(expected.active / BigInt(XNT)));
-      assert.equal(actual.inactiveStake, Number(expected.inactive / BigInt(XNT)));
+      assert.equal(actual.activeStake, Number(expected.active) / XNT);
+      assert.equal(actual.inactiveStake, Number(expected.inactive) / XNT);
     });
   }
 });
