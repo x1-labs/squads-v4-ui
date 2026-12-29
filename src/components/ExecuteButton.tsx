@@ -87,9 +87,8 @@ const ExecuteButton = ({
     queryFn: async () => {
       const { executes, signedPrograms } = await prepare(member!);
       const destinations = executes.flatMap((execute) => execute.destinations);
-      // Only shown here. Execute reads them again, and stops when it cannot.
-      const payments = await readTokenPayments(connection, destinations).catch(() => null);
-      return { signedPrograms, payments };
+      // Shown here, and read again before each signature.
+      return { signedPrograms, payments: await readTokenPayments(connection, destinations) };
     },
     gcTime: 0,
     // Coming back from the wallet's window must not disable Execute for a moment.
@@ -97,6 +96,7 @@ const ExecuteButton = ({
   });
   // Owners can change, so never show the ones from the last time the dialog was open.
   const isChecked = signatureCheck.isSuccess && !signatureCheck.isFetching;
+  const checkFailed = signatureCheck.isError && !signatureCheck.isFetching;
   const signedPrograms = isChecked ? signatureCheck.data.signedPrograms : undefined;
   const payments = isChecked ? signatureCheck.data.payments : undefined;
   const usesMemberSignature = !!signedPrograms && signedPrograms.length > 0;
@@ -330,9 +330,6 @@ const ExecuteButton = ({
           value={computeUnitBudget}
         />
         {payments && payments.length > 0 && <TokenPaymentList payments={payments} />}
-        {payments === null && (
-          <p className="text-sm text-destructive">Could not read who gets the tokens.</p>
-        )}
         {member && usesMemberSignature && (
           <MemberSignatureWarning
             member={member.toBase58()}
@@ -344,12 +341,10 @@ const ExecuteButton = ({
           />
         )}
         {member && !signedPrograms && (
-          <p
-            className={`text-sm ${signatureCheck.isError ? 'text-destructive' : 'text-muted-foreground'}`}
-          >
-            {signatureCheck.isError
-              ? "Could not read this transaction, so it is not known if it uses your own wallet's signature. Close this dialog and try again."
-              : "Checking if this proposal uses your own wallet's signature..."}
+          <p className={`text-sm ${checkFailed ? 'text-destructive' : 'text-muted-foreground'}`}>
+            {checkFailed
+              ? "Could not read this transaction, so it is not known who gets its tokens or if it uses your own wallet's signature. Close this dialog and try again."
+              : "Checking who gets the tokens and if this proposal uses your own wallet's signature..."}
           </p>
         )}
         <Button
