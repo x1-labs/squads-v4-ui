@@ -35,17 +35,30 @@ export const useSquadConfig = () => {
   });
 
   const addSquad = useMutation({
-    mutationFn: async (squad: Omit<SavedSquad, 'addedAt' | 'fromEnv'>) => {
+    mutationFn: async ({
+      select,
+      ...squad
+    }: Omit<SavedSquad, 'addedAt' | 'fromEnv'> & {
+      /** Also makes it the selected squad. Without this, a selected squad stays selected. */
+      select?: boolean;
+    }) => {
       // Check if there's an environment label for this address
       const envLabel = getEnvSquadLabel(squad.address);
 
-      const config = withSquad(getSquadConfig(), {
-        ...squad,
-        // Use environment label if available and no custom name was provided
-        name: squad.name || envLabel || `Squad ${squad.address.slice(0, 4)}...${squad.address.slice(-4)}`,
-        addedAt: Date.now(),
-        fromEnv: false,
-      });
+      const config = withSquad(
+        getSquadConfig(),
+        {
+          ...squad,
+          // Use environment label if available and no custom name was provided
+          name:
+            squad.name ||
+            envLabel ||
+            `Squad ${squad.address.slice(0, 4)}...${squad.address.slice(-4)}`,
+          addedAt: Date.now(),
+          fromEnv: false,
+        },
+        select
+      );
 
       saveSquadConfig(config);
       return config;
