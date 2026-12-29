@@ -1,0 +1,41 @@
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          # The version in the settings of the three Vercel projects.
+          node-version: 22
+          cache: yarn
+
+      - name: Install the dependencies
+        run: yarn install --frozen-lockfile --non-interactive --ignore-scripts
+
+      - name: Unit tests and their types
+        run: yarn test
+
+      # Some packages ship type files with errors, so only errors in src/ count.
+      - name: Types of the app
+        run: |
+          yarn --silent tsc -p tsconfig.json --noEmit > types.txt || true
+          if grep '^src/' types.txt; then exit 1; fi
