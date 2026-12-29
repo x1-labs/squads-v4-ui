@@ -18,6 +18,36 @@ type OpenQuestion = Question<unknown> & { id: number; resolve: (answer: unknown)
 let openQuestion: ((question: OpenQuestion) => void) | null = null;
 let lastId = 0;
 
+/** The control the user was on before the question. */
+let lastUsed: HTMLElement | null = null;
+
+const rememberFocus = (event: FocusEvent) => {
+  const target = event.target as HTMLElement;
+  // Dialogs and the page area have tabIndex -1. They only stand in for a control.
+  if (target.tabIndex < 0 || target.closest('[data-question], [data-radix-focus-guard]')) return;
+  lastUsed = target;
+};
+
+/**
+ * Gives the focus back when a question closes. Radix only does that for a dialog
+ * with a trigger. Without it, the next Tab starts at the top of the page.
+ */
+const returnFocus = (event: Event) => {
+  event.preventDefault();
+  // The next question may already have the focus.
+  if (document.activeElement !== document.body) return;
+  // The control can't take it while it is disabled, or when it is gone.
+  const places = [
+    lastUsed,
+    lastUsed?.closest<HTMLElement>('[role="dialog"]'),
+    document.getElementById('page-content'),
+  ];
+  for (const place of places) {
+    place?.focus({ preventScroll: true });
+    if (document.activeElement === place) return;
+  }
+};
+
 /** Asks the user a question in the middle of a transaction and waits for the answer. */
 export function askQuestion<T>(question: Question<T>): Promise<T> {
   return new Promise((resolve) => {
@@ -40,8 +70,10 @@ export const QuestionDialog = () => {
 
   useEffect(() => {
     openQuestion = (question) => setWaiting((questions) => [...questions, question]);
+    document.addEventListener('focusin', rememberFocus);
     return () => {
       openQuestion = null;
+      document.removeEventListener('focusin', rememberFocus);
     };
   }, []);
 
@@ -60,7 +92,9 @@ export const QuestionDialog = () => {
       onOpenChange={(open) => !open && answer(shown.closed)}
     >
       <DialogContent
+        data-question=""
         className="sm:max-w-[425px]"
+        onCloseAutoFocus={returnFocus}
         // A click beside the dialog is not an answer.
         onInteractOutside={(event) => event.preventDefault()}
       >
