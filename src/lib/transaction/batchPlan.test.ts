@@ -5,7 +5,9 @@ import type { AccountInfo, Connection, TransactionInstruction } from '@solana/we
 import {
   ACCOUNT_SIZE,
   AccountLayout,
+  AuthorityType,
   TOKEN_PROGRAM_ID,
+  createSetAuthorityInstruction,
   createTransferInstruction,
   getAssociatedTokenAddressSync,
 } from '@solana/spl-token';
@@ -320,6 +322,24 @@ describe('planBatchExecutes', () => {
     assert.deepEqual(ready, [1]);
     assert.match(leftOut[2], /not certain who gets its tokens\. Execute it on its own/);
     assert.match(leftOut[3], /not certain/);
+  });
+
+  // The queue is one transaction, and the chain shows the owner from before it.
+  test('leaves out what pays into an account that a proposal before it gives away', async () => {
+    const vaultAta = getAssociatedTokenAddressSync(mint, vault, true);
+    const give = createSetAuthorityInstruction(vaultAta, vault, AuthorityType.AccountOwner, other);
+    const options = { tokenAccounts: [...tokenAccounts, [vaultAta, vault]] };
+    const { ready, leftOut } = await plan(
+      {
+        1: { status: 'Approved', instructions: [pay(vaultAta)] },
+        2: { status: 'Approved', instructions: [give] },
+        3: { status: 'Approved', instructions: [pay(vaultAta)] },
+        4: { status: 'Approved', instructions: [pay(payeeAta)] },
+      },
+      options
+    );
+    assert.deepEqual(ready, [1, 2, 4]);
+    assert.match(leftOut[3], /changes who owns the token account/);
   });
 
   test('leaves out only the one whose token account cannot be read', async () => {

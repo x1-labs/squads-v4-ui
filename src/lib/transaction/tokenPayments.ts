@@ -87,13 +87,14 @@ function ownerChange(data: Uint8Array | number[]): string | null {
 /**
  * The token accounts that each message pays into. The messages run in this order.
  * What could not be read is listed too, so that it never passes as paying nobody.
+ * `changed` receives the accounts that have another owner afterwards, with the reason.
  */
 export function tokenDestinations(
   messages: VaultMessage[],
-  tables: Map<string, LookupTable>
+  tables: Map<string, LookupTable>,
+  changed: Map<string, string> = new Map()
 ): TokenDestination[][] {
   const createdFor = new Map<string, string>();
-  const changed = new Map<string, string>();
   return messages.map((message) => {
     const accounts = resolveMessageAccounts(message, tables);
     const found = new Map<string, TokenDestination>();
@@ -125,8 +126,17 @@ export function tokenDestinations(
       // wallet's associated token account, so it settles the owner again.
       if (program.equals(ASSOCIATED_TOKEN_PROGRAM_ID)) {
         const account = at(1).pubkey.toBase58();
-        createdFor.set(account, at(2).pubkey.toBase58());
-        changed.delete(account);
+        const wallet = at(2);
+        if (wallet.unresolved) {
+          createdFor.delete(account);
+          changed.set(
+            account,
+            `This proposal creates this token account for a wallet that is not known. ${wallet.unresolved}`
+          );
+        } else {
+          createdFor.set(account, wallet.pubkey.toBase58());
+          changed.delete(account);
+        }
         continue;
       }
       if (!program.equals(TOKEN_PROGRAM_ID) && !program.equals(TOKEN_2022_PROGRAM_ID)) continue;

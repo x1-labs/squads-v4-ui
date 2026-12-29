@@ -106,16 +106,21 @@ export async function planBatchExecutes<T extends { transactionIndex: number }>(
 
   const ready: { item: T; execute: Execute }[] = [];
   const leftOut: LeftOut<T>[] = [];
+  // The queue runs in one transaction, so an item sees what the ones before it did.
+  const changedEarlier = new Set<string>();
   for (const [k, item] of items.entries()) {
     const reason = blocker(states[k]);
     if (reason) {
       leftOut.push({ item, reason });
       continue;
     }
-    const { executes, signedPrograms } = await prepareExecutes(states[k].transaction!, {
-      ...target,
-      transactionIndex: item.transactionIndex,
-    });
+    const { executes, signedPrograms, ownerChanges } = await prepareExecutes(
+      states[k].transaction!,
+      {
+        ...target,
+        transactionIndex: item.transactionIndex,
+      }
+    );
     if (signedPrograms.length > 0) {
       leftOut.push({
         item,
@@ -129,6 +134,15 @@ export async function planBatchExecutes<T extends { transactionIndex: number }>(
       leftOut.push({ item, reason: `${payment} Execute it on its own.` });
       continue;
     }
+    if (executes[0].destinations.some(({ account }) => changedEarlier.has(account))) {
+      leftOut.push({
+        item,
+        reason:
+          'A proposal before it in this queue changes who owns the token account that it pays into. Execute it on its own.',
+      });
+      continue;
+    }
+    ownerChanges.forEach((account) => changedEarlier.add(account));
     ready.push({ item, execute: executes[0] });
   }
   return { ready, leftOut };

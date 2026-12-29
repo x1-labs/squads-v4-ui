@@ -179,6 +179,17 @@ describe('tokenDestinations', () => {
     assert.match(found.problem!, /program of an instruction is not known/);
   });
 
+  test('does not trust an account created for a wallet that could not be read', async () => {
+    const unknownWallet = createAta();
+    const message = compile([unknownWallet, pay(walletAta)], [table([wallet])]);
+    const [[found]] = tokenDestinations([message], new Map());
+    assert.equal(found.account, walletAta.toBase58());
+    assert.equal(found.createdFor, null);
+    assert.match(found.problem!, /for a wallet that is not known/);
+    const [payment] = await readTokenPayments(chain().connection, [found]);
+    assert.deepEqual([payment.owner, payment.settled], [null, false]);
+  });
+
   describe('when an earlier instruction changes the owner', () => {
     const vaultAta = getAssociatedTokenAddressSync(mint, vault, true);
     const give = createSetAuthorityInstruction(

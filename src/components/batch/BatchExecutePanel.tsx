@@ -12,6 +12,7 @@ import { toast } from 'sonner';
 import { submitBatchExecutes } from '@/lib/transaction/batchExecutes';
 import { panelSteps, type PanelStep } from '@/lib/transaction/toastSteps';
 import { planBatchExecutes } from '@/lib/transaction/batchPlan';
+import { paymentBlocker } from '@/lib/transaction/tokenPayments';
 import { PublicKey } from '@solana/web3.js';
 import { LeftOutReason, leftOutById, leftOutMessage } from './leftOut';
 import {
@@ -85,7 +86,15 @@ export function BatchExecutePanel() {
           multisigAddress,
           programId,
           wallet,
-          panelSteps((step) => setProgress({ currentStep: step }))
+          panelSteps(
+            (step) => setProgress({ currentStep: step }),
+            async () => {
+              const payment = await paymentBlocker(connection, () =>
+                ready.flatMap(({ execute }) => execute.destinations)
+              );
+              if (payment) throw new Error(`${payment} Nothing was sent. Try again.`);
+            }
+          )
         );
 
         setProgress({ currentStep: 'done' });

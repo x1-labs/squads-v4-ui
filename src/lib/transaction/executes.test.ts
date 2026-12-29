@@ -10,7 +10,9 @@ import {
 } from '@solana/web3.js';
 import type { AccountInfo, Connection } from '@solana/web3.js';
 import {
+  AuthorityType,
   createAssociatedTokenAccountIdempotentInstruction,
+  createSetAuthorityInstruction,
   createTransferInstruction,
   getAssociatedTokenAddressSync,
 } from '@solana/spl-token';
@@ -314,6 +316,23 @@ describe('loadExecutes', () => {
         [],
       ]
     );
+  });
+
+  // After part 1 the chain tells who owns the account, so part 2 must read it then.
+  test('separates what a part sees before the batch starts from what it sees later', async () => {
+    const mint = key();
+    const vaultAta = getAssociatedTokenAddressSync(mint, vault, true);
+    const { AccountOwner } = AuthorityType;
+    const { executes, ownerChanges } = await load([
+      [transactionPda, batch(2, 0)],
+      batchTransaction(1, [createSetAuthorityInstruction(vaultAta, vault, AccountOwner, payee)]),
+      batchTransaction(2, [createTransferInstruction(key(), vaultAta, vault, 5n)]),
+    ]);
+    const [before] = executes[1].destinations;
+    const [now] = executes[1].destinationsNow;
+    assert.ok(before.problem?.includes(payee.toBase58()));
+    assert.deepEqual([now.account, now.problem], [vaultAta.toBase58(), null]);
+    assert.deepEqual(ownerChanges, [vaultAta.toBase58()]);
   });
 
   test('fails when a transaction of the batch cannot be read', async () => {

@@ -24,8 +24,10 @@ export interface ExecuteTarget {
 export interface Execute {
   instruction: TransactionInstruction;
   lookupTableAccounts: AddressLookupTableAccount[];
-  /** The token accounts it pays into. */
+  /** The token accounts it pays into, given what the executes before it do. */
   destinations: TokenDestination[];
+  /** The same once the executes before it have run, so that the chain says who owns them. */
+  destinationsNow: TokenDestination[];
 }
 
 export interface PreparedExecutes {
@@ -33,6 +35,8 @@ export interface PreparedExecutes {
   executes: Execute[];
   /** See programsSignedBy. Covers all of `executes`. */
   signedPrograms: string[];
+  /** Token accounts that have another owner after `executes`. */
+  ownerChanges: string[];
 }
 
 /**
@@ -91,18 +95,32 @@ export function consentCovers(
   );
 }
 
-/** `tokenDestinations` with the lookup tables that the executes already loaded. */
-function destinationsOf(
-  parts: {
+/** Adds who gets the tokens, from the lookup tables that the executes already loaded. */
+function withDestinations(
+  parts: (Pick<Execute, 'instruction' | 'lookupTableAccounts'> & {
     message: multisig.generated.VaultTransactionMessage;
-    lookupTableAccounts: AddressLookupTableAccount[];
-  }[]
-): TokenDestination[][] {
-  const tables = parts.flatMap((part) => part.lookupTableAccounts);
-  return tokenDestinations(
-    parts.map((part) => part.message),
-    new Map(tables.map((t) => [t.key.toBase58(), { addresses: t.state.addresses }]))
+  })[]
+): Pick<PreparedExecutes, 'executes' | 'ownerChanges'> {
+  const tables = new Map(
+    parts
+      .flatMap((part) => part.lookupTableAccounts)
+      .map((t) => [t.key.toBase58(), { addresses: t.state.addresses }])
   );
+  const changed = new Map<string, string>();
+  const destinations = tokenDestinations(
+    parts.map((part) => part.message),
+    tables,
+    changed
+  );
+  return {
+    executes: parts.map(({ message, instruction, lookupTableAccounts }, i) => ({
+      instruction,
+      lookupTableAccounts,
+      destinations: destinations[i],
+      destinationsNow: tokenDestinations([message], tables)[0],
+    })),
+    ownerChanges: [...changed.keys()],
+  };
 }
 
 /**
@@ -129,8 +147,9 @@ export async function prepareExecutes(
       programId,
     });
     return {
-      executes: [{ instruction, lookupTableAccounts: [], destinations: [] }],
+      executes: [{ instruction, lookupTableAccounts: [], destinations: [], destinationsNow: [] }],
       signedPrograms: [],
+      ownerChanges: [],
     };
   }
 
@@ -143,9 +162,8 @@ export async function prepareExecutes(
       programId,
     });
     const { message } = transaction.account;
-    const [destinations] = destinationsOf([{ message, ...execute }]);
     return {
-      executes: [{ ...execute, destinations }],
+      ...withDestinations([{ message, ...execute }]),
       signedPrograms: programsSignedBy(member, message, execute.lookupTableAccounts),
     };
   }
@@ -171,13 +189,8 @@ export async function prepareExecutes(
       };
     })
   );
-  const destinations = destinationsOf(parts);
   return {
-    executes: parts.map(({ instruction, lookupTableAccounts }, i) => ({
-      instruction,
-      lookupTableAccounts,
-      destinations: destinations[i],
-    })),
+    ...withDestinations(parts),
     signedPrograms: [...new Set(parts.flatMap((part) => part.signedPrograms))],
   };
 }

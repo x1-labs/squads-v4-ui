@@ -42,13 +42,18 @@ export type PanelStep = SendStep | 'expired';
 
 /**
  * The same for a panel that shows the progress itself. A plain callback works
- * too, but then nobody asks the user to sign again.
+ * too, but then nobody asks the user to sign again. `checkAgain` as in `toastSteps`.
  */
-export function panelSteps(showStep: (step: PanelStep) => void): StepReporter {
+export function panelSteps(
+  showStep: (step: PanelStep) => void,
+  checkAgain?: () => Promise<void>
+): StepReporter {
   const report: StepReporter = (step) => showStep(step);
-  report.signAgain = ({ signMs }) => {
+  report.signAgain = async ({ signMs }) => {
     showStep('expired');
-    return askToSignAgain(signMs);
+    if (!(await askToSignAgain(signMs))) return false;
+    await checkAgain?.();
+    return true;
   };
   return report;
 }

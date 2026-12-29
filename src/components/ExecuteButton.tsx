@@ -204,7 +204,7 @@ const ExecuteButton = ({
       const position = executes.length > 1 ? ` ${i + 1} of ${executes.length}` : '';
       try {
         // Signing the ones before it can have taken minutes.
-        if (i > 0) await confirmPayments(executes[i].destinations);
+        if (i > 0) await confirmPayments(executes[i].destinationsNow);
         signatures.push(
           await signSendAndConfirmV0(connection, wallet, [executes[i].instruction], {
             lookupTables: executes[i].lookupTableAccounts,
@@ -218,7 +218,7 @@ const ExecuteButton = ({
                 confirming: `Confirming transaction${position}...`,
               },
               'transaction',
-              () => confirmPayments(executes[i].destinations)
+              () => confirmPayments(executes[i].destinationsNow)
             ),
           })
         );
