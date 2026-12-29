@@ -14,10 +14,8 @@ import { useWalletModal } from '@solana/wallet-adapter-react-ui';
 import { useQueryClient } from '@tanstack/react-query';
 import { useProposePermissions } from '@/hooks/useProposePermissions';
 import { toast } from 'sonner';
-import {
-  submitBatchProposal,
-  BatchProgress,
-} from '@/lib/transaction/batchProposals';
+import { submitBatchProposal } from '@/lib/transaction/batchProposals';
+import { panelSteps, type PanelStep } from '@/lib/transaction/toastSteps';
 import { proposedMessage } from '@/lib/transaction/proposalInstructions';
 import {
   X,
@@ -44,6 +42,11 @@ const typeIcons: Record<string, React.ReactNode> = {
   merge: <Merge className="h-3.5 w-3.5" />,
   custom: <Layers className="h-3.5 w-3.5" />,
 };
+
+interface BatchProgress {
+  currentStep: PanelStep | 'sending' | 'done' | 'error';
+  error?: string;
+}
 
 export function BatchPanel() {
   const { items, removeItem, removeItems, clearAll, itemCount, instructionCount } =
@@ -92,10 +95,11 @@ export function BatchPanel() {
         programId,
         wallet,
         canVote,
-        (p) => setProgress({ ...p }),
+        panelSteps((step) => setProgress({ currentStep: step }), 'batch-proposal'),
         memo
       );
 
+      setProgress({ currentStep: 'done' });
       toast.success(proposedMessage(`Proposal created with ${itemCount} operations.`, canVote));
       // Not clearAll: operations queued while the wallet prompt was open stay.
       removeItems(items.map((item) => item.id));
@@ -126,6 +130,8 @@ export function BatchPanel() {
         return 'Sending transaction...';
       case 'confirming':
         return 'Confirming...';
+      case 'expired':
+        return 'The transaction expired in your wallet';
       case 'done':
         return 'Proposal created!';
       case 'error':
