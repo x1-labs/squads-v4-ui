@@ -14,20 +14,25 @@ const DEFAULT_MESSAGES: Partial<Record<SendStep, string>> = {
  * the caller's `toast.promise`, so success or failure replaces it in place.
  *
  * It also answers the pipeline's "sign again?" question with a dialog, so every
- * send site gets the button without wiring it up.
+ * send site gets the button without wiring it up. The question can come minutes
+ * after the checks before the first signature: `checkAgain` repeats those, and
+ * throws when the transaction must not be signed again.
  */
 export function toastSteps(
   messages: Partial<Record<SendStep, string>> = {},
-  id = 'transaction'
+  id = 'transaction',
+  checkAgain?: () => Promise<void>
 ): StepReporter {
   const report: StepReporter = (step) => {
     const message = messages[step] ?? DEFAULT_MESSAGES[step];
     if (message) toast.loading(message, { id });
   };
-  report.signAgain = ({ signMs }) => {
+  report.signAgain = async ({ signMs }) => {
     // Nothing is in progress while the question is open.
     toast.dismiss(id);
-    return askToSignAgain(signMs);
+    if (!(await askToSignAgain(signMs))) return false;
+    await checkAgain?.();
+    return true;
   };
   return report;
 }

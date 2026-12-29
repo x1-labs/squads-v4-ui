@@ -9,13 +9,15 @@
  */
 import {
   ASSOCIATED_TOKEN_PROGRAM_ID,
+  AuthorityType,
   TOKEN_2022_PROGRAM_ID,
   TOKEN_PROGRAM_ID,
   TokenInstruction,
   TransferFeeInstruction,
 } from '@solana/spl-token';
 import * as multisig from '@sqds/multisig';
-import type { AccountInfo, Connection, PublicKey } from '@solana/web3.js';
+import { PublicKey } from '@solana/web3.js';
+import type { AccountInfo, Connection } from '@solana/web3.js';
 import { getMultipleAccountsInfoChunked } from '../proposals';
 import { loadSquadsTransaction } from '../squadsAccounts';
 import type { SquadsTransaction } from '../squadsAccounts';
@@ -25,18 +27,23 @@ import type { LookupTable, VaultMessage } from './messageAccounts';
 
 /** A token account that an instruction pays into. */
 export interface TokenDestination {
-  /** The address, or words that say why it could not be read. */
   account: string;
-  /** Null when the address could not be read. */
-  address: PublicKey | null;
+  address: PublicKey;
   /** The wallet for which an earlier instruction creates the account. */
   createdFor: string | null;
+  /** Why the owner on chain says nothing about who gets the tokens, as a sentence. */
+  problem: string | null;
 }
+
+/** One account can be paid both before and after its owner changes, which are two payments. */
+const destinationKey = ({ account, problem }: Pick<TokenDestination, 'account' | 'problem'>) =>
+  `${account} ${problem}`;
 
 export interface TokenPayment {
   account: string;
-  /** The owner now. Null when there is no token account at the address. */
+  /** The owner now. Null when that is not known, and `problem` says why. */
   owner: string | null;
+  problem: string | null;
   /** The address cannot get another owner before the transaction runs. */
   settled: boolean;
 }
@@ -57,36 +64,85 @@ function destinationIndex(data: ArrayLike<number>): number | null {
   }
 }
 
-/** The token accounts that each message pays into. The messages run in this order. */
+/** What an instruction of a token program does to the owner of its first account, if anything. */
+function ownerChange(data: Uint8Array | number[]): string | null {
+  switch (data[0]) {
+    case TokenInstruction.SetAuthority: {
+      if (data[1] !== AuthorityType.AccountOwner) return null;
+      const owner = data[2] === 1 && data.length >= 35 ? Uint8Array.from(data).slice(3, 35) : null;
+      const to = owner ? new PublicKey(owner).toBase58() : 'another owner';
+      return `An earlier instruction in this proposal gives this token account to ${to}.`;
+    }
+    case TokenInstruction.CloseAccount:
+      return 'An earlier instruction in this proposal closes this token account.';
+    case TokenInstruction.InitializeAccount:
+    case TokenInstruction.InitializeAccount2:
+    case TokenInstruction.InitializeAccount3:
+      return 'An earlier instruction in this proposal sets the owner of this token account.';
+    default:
+      return null;
+  }
+}
+
+/**
+ * The token accounts that each message pays into. The messages run in this order.
+ * What could not be read is listed too, so that it never passes as paying nobody.
+ */
 export function tokenDestinations(
   messages: VaultMessage[],
   tables: Map<string, LookupTable>
 ): TokenDestination[][] {
   const createdFor = new Map<string, string>();
+  const changed = new Map<string, string>();
   return messages.map((message) => {
     const accounts = resolveMessageAccounts(message, tables);
     const found = new Map<string, TokenDestination>();
     for (const { programIdIndex, accountIndexes, data } of message.instructions) {
-      const program = accountAt(accounts, programIdIndex).pubkey;
+      const { pubkey: program, unresolved: unknownProgram } = accountAt(accounts, programIdIndex);
       const at = (position: number) => accountAt(accounts, accountIndexes[position]);
+      const list = (address: PublicKey, unreadable: string | null) => {
+        const account = address.toBase58();
+        const problem = unreadable ?? changed.get(account) ?? null;
+        const destination = {
+          account,
+          address,
+          createdFor: createdFor.get(account) ?? null,
+          problem,
+        };
+        if (!found.has(destinationKey(destination))) {
+          found.set(destinationKey(destination), destination);
+        }
+      };
 
-      // [payer, account, wallet, ...]. It fails for an address that is not the
-      // wallet's associated token account.
+      if (unknownProgram) {
+        list(
+          program,
+          `The program of an instruction is not known, so it can pay anyone. ${unknownProgram}`
+        );
+        continue;
+      }
+      // [payer, account, wallet, ...]. It fails unless the account ends up as the
+      // wallet's associated token account, so it settles the owner again.
       if (program.equals(ASSOCIATED_TOKEN_PROGRAM_ID)) {
-        createdFor.set(at(1).pubkey.toBase58(), at(2).pubkey.toBase58());
+        const account = at(1).pubkey.toBase58();
+        createdFor.set(account, at(2).pubkey.toBase58());
+        changed.delete(account);
         continue;
       }
       if (!program.equals(TOKEN_PROGRAM_ID) && !program.equals(TOKEN_2022_PROGRAM_ID)) continue;
-      const position = destinationIndex(data);
+
+      const change = ownerChange(data);
+      const position = change ? 0 : destinationIndex(data);
       if (position === null) continue;
       const { pubkey, unresolved } = at(position);
-      const account = pubkey.toBase58();
-      if (found.has(account)) continue;
-      found.set(account, {
-        account,
-        address: unresolved ? null : pubkey,
-        createdFor: createdFor.get(account) ?? null,
-      });
+      if (unresolved) {
+        list(pubkey, unresolved);
+      } else if (change) {
+        createdFor.delete(pubkey.toBase58());
+        changed.set(pubkey.toBase58(), change);
+      } else {
+        list(pubkey, null);
+      }
     }
     return [...found.values()];
   });
@@ -150,18 +206,23 @@ export async function loadDestinationsToApprove(
 }
 
 function readPayment(
-  { account, createdFor }: TokenDestination,
+  { account, createdFor, problem }: TokenDestination,
   info: AccountInfo<Buffer> | null
 ): TokenPayment {
+  if (problem) return { account, owner: null, problem, settled: false };
   const current = readTokenAccount(account, info);
-  if (current === null && createdFor) return { account, owner: createdFor, settled: true };
+  if (current === null && createdFor) {
+    return { account, owner: createdFor, problem: null, settled: true };
+  }
   if (!info || current === null || current === 'not-a-token-account') {
-    return { account, owner: null, settled: false };
+    const missing = 'There is no token account at this address now.';
+    return { account, owner: null, problem: missing, settled: false };
   }
   const { owner, mint } = current;
   return {
     account,
     owner,
+    problem: null,
     settled: isAssociatedAccount(account, owner, mint, info.owner.toBase58()),
   };
 }
@@ -175,8 +236,11 @@ export async function readTokenPayments(
   paidInto: TokenDestination[]
 ): Promise<TokenPayment[]> {
   const seen = new Set<string>();
-  const destinations = paidInto.filter(({ account }) => !seen.has(account) && seen.add(account));
-  const addresses = destinations.flatMap(({ address }) => (address ? [address] : []));
+  const destinations = paidInto.filter((destination) => {
+    const key = destinationKey(destination);
+    return !seen.has(key) && seen.add(key);
+  });
+  const addresses = destinations.filter((d) => !d.problem).map((d) => d.address);
   let infos: (AccountInfo<Buffer> | null)[];
   try {
     infos = await getMultipleAccountsInfoChunked(connection, addresses);
@@ -186,9 +250,7 @@ export async function readTokenPayments(
   }
   const byAccount = new Map(addresses.map((address, i) => [address.toBase58(), infos[i]]));
   return destinations.map((destination) =>
-    destination.address
-      ? readPayment(destination, byAccount.get(destination.account) ?? null)
-      : { account: destination.account, owner: null, settled: false }
+    readPayment(destination, byAccount.get(destination.account) ?? null)
   );
 }
 
@@ -203,7 +265,7 @@ export async function confirmTokenPayments(
   ask: (payments: TokenPayment[]) => Promise<boolean>,
   accepted: Set<string> = new Set()
 ): Promise<void> {
-  const answerKey = ({ account, owner }: TokenPayment) => `${account} ${owner}`;
+  const answerKey = ({ account, owner, problem }: TokenPayment) => `${account} ${owner} ${problem}`;
   for (;;) {
     const payments = await readTokenPayments(connection, destinations);
     const open = payments.filter((p) => !p.settled && !accepted.has(answerKey(p)));
@@ -224,7 +286,7 @@ export async function paymentBlocker(
   try {
     const payments = await readTokenPayments(connection, await loadDestinations());
     if (payments.every((payment) => payment.settled)) return null;
-    return 'It pays tokens into an account that can still get another owner.';
+    return 'It is not certain who gets its tokens.';
   } catch (error) {
     console.warn('Failed to check who gets the tokens:', error);
     return 'Could not check who gets its tokens.';

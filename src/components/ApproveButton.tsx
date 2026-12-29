@@ -80,18 +80,24 @@ const ApproveButton = ({
       const activateOnly = step === 'activate';
 
       // The page read the owners of the token accounts when it loaded. They can
-      // have changed since, so read them again before the wallet asks.
-      if (!activateOnly) {
-        const destinations = await loadDestinationsToApprove({
+      // have changed since, so read them again each time before the wallet asks.
+      const destinations = activateOnly
+        ? []
+        : await loadDestinationsToApprove({
+            connection,
+            multisigPda: new PublicKey(multisigPda),
+            transactionIndex,
+            programId: actualProgramId,
+          });
+      const acceptedPayments = new Set<string>();
+      const confirmPayments = () =>
+        confirmTokenPayments(
           connection,
-          multisigPda: new PublicKey(multisigPda),
-          transactionIndex,
-          programId: actualProgramId,
-        });
-        await confirmTokenPayments(connection, destinations, (payments) =>
-          askAboutTokenPayments(payments, 'Approve')
+          destinations,
+          (payments) => askAboutTokenPayments(payments, 'Approve'),
+          acceptedPayments
         );
-      }
+      await confirmPayments();
 
       if (proposalStatus === 'None' && !activateOnly) {
         const createProposalInstruction = multisig.instructions.proposalCreate({
@@ -144,7 +150,9 @@ const ApproveButton = ({
             : {
                 signing: 'Approve in your wallet...',
                 confirming: 'Confirming approval...',
-              }
+              },
+          'transaction',
+          confirmPayments
         ),
       });
 

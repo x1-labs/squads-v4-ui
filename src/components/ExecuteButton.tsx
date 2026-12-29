@@ -211,11 +211,15 @@ const ExecuteButton = ({
             label: executes.length > 1 ? `ExecuteButton tx ${i + 1}` : 'ExecuteButton',
             priorityFeeMicroLamports: priorityFeeLamports,
             minComputeUnits: computeUnitBudget,
-            onStep: toastSteps({
-              preparing: `Simulating transaction${position}...`,
-              signing: `Approve transaction${position} in your wallet...`,
-              confirming: `Confirming transaction${position}...`,
-            }),
+            onStep: toastSteps(
+              {
+                preparing: `Simulating transaction${position}...`,
+                signing: `Approve transaction${position} in your wallet...`,
+                confirming: `Confirming transaction${position}...`,
+              },
+              'transaction',
+              () => confirmPayments(executes[i].destinations)
+            ),
           })
         );
       } catch (error) {

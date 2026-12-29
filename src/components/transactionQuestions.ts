@@ -37,17 +37,15 @@ export function askAboutTokenPayments(
 ): Promise<boolean> {
   // Nothing is in progress while the question is open.
   toast.dismiss('transaction');
-  const accounts = payments.map(({ account, owner }) =>
-    owner
-      ? `Token account: ${account}\nOwner now: ${owner}`
-      : `Token account: ${account}\nNo owner: there is no token account at this address now.`
+  const accounts = payments.map(({ account, owner, problem }) =>
+    owner ? `Token account: ${account}\nOwner now: ${owner}` : `Account: ${account}\n${problem}`
   );
   return askQuestion<boolean>({
     title: 'Check who gets the tokens',
     text: [
-      "This proposal pays tokens into an account that is not its owner's associated token account. Such an account can get another owner before the proposal is executed.",
+      "It is not certain who gets the tokens of this proposal. A token account that is not its owner's associated token account can get another owner before the proposal is executed.",
       ...accounts,
-      'Continue only if you know this owner and this token account.',
+      'Continue only if you checked this and know who gets the tokens.',
     ].join('\n\n'),
     choices: [
       { label: 'Cancel', value: false, variant: 'ghost' },

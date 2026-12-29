@@ -143,15 +143,97 @@ describe('tokenDestinations', () => {
     );
     const [[found]] = tokenDestinations([message], loaded);
     assert.equal(found.account, planted.toBase58());
-    assert.ok(found.address?.equals(planted));
+    assert.ok(found.address.equals(planted));
+    assert.equal(found.problem, null);
   });
 
   test('keeps a destination whose lookup table could not be read', () => {
     const message = compile([pay(planted)], [table([planted])]);
     const [[found]] = tokenDestinations([message], new Map());
-    assert.equal(found.address, null);
     assert.match(found.account, /^Unresolved/);
-    assert.equal(found.createdFor, null);
+    assert.match(found.problem!, /was not loaded/);
+  });
+
+  // It could be a token program, so it must not pass as an instruction that pays nobody.
+  test('lists an instruction whose program could not be read', () => {
+    const program = key();
+    const unknown = new TransactionInstruction({
+      programId: program,
+      keys: pay(planted).keys,
+      data: pay(planted).data,
+    });
+    const message = compile([unknown], [table([program])]);
+    const index = message.accountKeys.findIndex((k) => k.equals(program));
+    // The SDK keeps programs in the message, but a proposer can write any message.
+    const last = message.accountKeys.length;
+    const lookup = { accountKey: key(), writableIndexes: [], readonlyIndexes: [0] };
+    const fromTable = {
+      ...message,
+      addressTableLookups: [lookup],
+      instructions: message.instructions.map((ix) => ({
+        ...ix,
+        programIdIndex: ix.programIdIndex === index ? last : ix.programIdIndex,
+      })),
+    };
+    const [[found]] = tokenDestinations([fromTable], new Map());
+    assert.match(found.problem!, /program of an instruction is not known/);
+  });
+
+  describe('when an earlier instruction changes the owner', () => {
+    const vaultAta = getAssociatedTokenAddressSync(mint, vault, true);
+    const give = createSetAuthorityInstruction(
+      vaultAta,
+      vault,
+      AuthorityType.AccountOwner,
+      attacker
+    );
+    const recreate = createAssociatedTokenAccountIdempotentInstruction(
+      vault,
+      vaultAta,
+      vault,
+      mint
+    );
+    const problems = (...messages: TransactionInstruction[][]) =>
+      tokenDestinations(
+        messages.map((instructions) => compile(instructions)),
+        new Map()
+      ).map((found) => found.map((d) => d.problem));
+
+    test('names the new owner, also from an earlier part of a batch', () => {
+      const [[problem]] = problems([give, pay(vaultAta)]);
+      assert.ok(problem?.includes(`gives this token account to ${attacker.toBase58()}`));
+      assert.deepEqual(problems([give], [pay(vaultAta)]), [[], [problem]]);
+    });
+
+    test('does not trust an account that was closed', () => {
+      const close = createCloseAccountInstruction(vaultAta, vault, vault);
+      assert.match(problems([close, pay(vaultAta)])[0][0]!, /closes this token account/);
+      assert.deepEqual(problems([close, recreate, pay(vaultAta)]), [[null]]);
+    });
+
+    test('keeps a payment before the change apart from one after it', () => {
+      const [[before, after]] = problems([pay(vaultAta), give, pay(vaultAta)]);
+      assert.equal(before, null);
+      assert.match(after!, /gives this token account/);
+    });
+
+    test('says nothing for a change after the payment, or of another account', () => {
+      assert.deepEqual(problems([pay(vaultAta), give]), [[null]]);
+      assert.deepEqual(problems([give, pay(planted)]), [[null]]);
+    });
+
+    test('never settles the payment, although the chain still shows the old owner', async () => {
+      const { connection } = chain([[vaultAta, tokenAccount(vault)]]);
+      const parts = tokenDestinations([compile([pay(vaultAta), give, pay(vaultAta)])], new Map());
+      const payments = await readTokenPayments(connection, parts.flat());
+      assert.deepEqual(
+        payments.map((p) => [p.owner, p.settled]),
+        [
+          [vault.toBase58(), true],
+          [null, false],
+        ]
+      );
+    });
   });
 
   describe('createdFor', () => {
@@ -244,6 +326,7 @@ const destination = (
   account: address.toBase58(),
   address,
   createdFor: createdFor?.toBase58() ?? null,
+  problem: null,
 });
 
 describe('readTokenPayments', () => {
@@ -314,7 +397,8 @@ describe('readTokenPayments', () => {
       [walletAta, tokenAccount(wallet)],
       [planted, tokenAccount(attacker)],
     ]);
-    const unresolved = { account: 'Unresolved', address: null, createdFor: null };
+    const problem = 'The table could not be read.';
+    const unresolved = { ...destination(key()), account: 'Unresolved', problem };
     assert.deepEqual(
       await readTokenPayments(connection, [
         destination(planted),
@@ -322,9 +406,9 @@ describe('readTokenPayments', () => {
         destination(walletAta),
       ]),
       [
-        { account: planted.toBase58(), owner: attacker.toBase58(), settled: false },
-        { account: 'Unresolved', owner: null, settled: false },
-        { account: walletAta.toBase58(), owner: wallet.toBase58(), settled: true },
+        { account: planted.toBase58(), owner: attacker.toBase58(), problem: null, settled: false },
+        { account: 'Unresolved', owner: null, problem, settled: false },
+        { account: walletAta.toBase58(), owner: wallet.toBase58(), problem: null, settled: true },
       ]
     );
   });

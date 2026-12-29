@@ -308,7 +308,7 @@ describe('planBatchExecutes', () => {
     assert.match(leftOut[2], /your own wallet/);
   });
 
-  test('leaves out what pays into an account that can get another owner', async () => {
+  test('leaves out what does not say for certain who gets the tokens', async () => {
     const { ready, leftOut } = await plan(
       {
         1: { status: 'Approved', instructions: [pay(payeeAta)] },
@@ -318,8 +318,8 @@ describe('planBatchExecutes', () => {
       { tokenAccounts }
     );
     assert.deepEqual(ready, [1]);
-    assert.match(leftOut[2], /another owner\. Execute it on its own/);
-    assert.match(leftOut[3], /another owner/);
+    assert.match(leftOut[2], /not certain who gets its tokens\. Execute it on its own/);
+    assert.match(leftOut[3], /not certain/);
   });
 
   test('leaves out only the one whose token account cannot be read', async () => {
@@ -437,7 +437,7 @@ describe('planBatchApprovals', () => {
     assert.match(leftOut[5], /rejected/);
   });
 
-  test('leaves out what pays into an account that can get another owner', async () => {
+  test('leaves out what does not say for certain who gets the tokens', async () => {
     const { ready, leftOut } = await plan(
       {
         1: { status: 'Active', instructions: [pay(payeeAta)] },
@@ -451,8 +451,8 @@ describe('planBatchApprovals', () => {
       [1, 'Active'],
       [4, 'Active'],
     ]);
-    assert.match(leftOut[2], /another owner\. Open it and approve it on its own/);
-    assert.match(leftOut[3], /another owner/);
+    assert.match(leftOut[2], /not certain who gets its tokens\. Open it and approve it on its own/);
+    assert.match(leftOut[3], /not certain/);
   });
 
   test('leaves out only the one whose payments cannot be read', async () => {
