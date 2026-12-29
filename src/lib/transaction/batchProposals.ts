@@ -43,12 +43,6 @@ export async function submitBatchProposal(
 
   onProgress({ currentStep: 'preparing' });
 
-  const multisigInfo = await multisig.accounts.Multisig.fromAccountAddress(
-    // @ts-ignore
-    connection,
-    new PublicKey(multisigPda)
-  );
-
   // All items must use the same vault index
   const vaultIndex = items[0].vaultIndex;
 
@@ -88,6 +82,12 @@ export async function submitBatchProposal(
     recentBlockhash: blockhash,
   });
 
+  // Read after the test: its question can stay open while other proposals are created.
+  const multisigInfo = await multisig.accounts.Multisig.fromAccountAddress(
+    // @ts-ignore
+    connection,
+    new PublicKey(multisigPda)
+  );
   const transactionIndex = BigInt(Number(multisigInfo.transactionIndex) + 1);
 
   const vaultTransactionIx = multisig.instructions.vaultTransactionCreate({

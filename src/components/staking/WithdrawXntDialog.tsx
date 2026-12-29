@@ -197,7 +197,13 @@ export function WithdrawXntDialog() {
         recentBlockhash: blockhash,
       });
 
-      const transactionIndex = BigInt(Number(multisigInfo.transactionIndex) + 1);
+      // Read after the test: its question can stay open while other proposals are created.
+      const currentMultisig = await multisig.accounts.Multisig.fromAccountAddress(
+        // @ts-ignore
+        connection,
+        new PublicKey(multisigAddress)
+      );
+      const transactionIndex = BigInt(Number(currentMultisig.transactionIndex) + 1);
 
       // Create multisig instructions
       // For multisig vault transactions, check if vault needs to sign
