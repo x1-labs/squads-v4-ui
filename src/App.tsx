@@ -4,6 +4,7 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { QueryClient } from '@tanstack/react-query';
 import { AlertTriangle, CheckSquare } from 'lucide-react';
 import { Toaster } from './components/ui/sonner';
+import { SkippedTestDialog } from './components/SkippedTestDialog';
 import TabNav from './components/TabNav';
 import { ThemeProvider } from './contexts/ThemeContext';
 
@@ -78,6 +79,7 @@ const App = () => {
                 </PageBoundary>
               </div>
 
+              <SkippedTestDialog />
               <Toaster
                 expand
                 visibleToasts={3}

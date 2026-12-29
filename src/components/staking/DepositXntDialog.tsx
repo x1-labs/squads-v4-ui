@@ -30,7 +30,8 @@ import { useProposePermissions } from '@/hooks/useProposePermissions';
 import { DisabledReason } from '@/components/DisabledReason';
 import { createMemoInstruction } from '@/lib/utils/memoInstruction';
 import { useStakePoolProgramId } from '@/hooks/useSettings';
-import { simulateVaultInstructions } from '@/lib/transaction/simulateVaultInstructions';
+import { askAboutSkippedTest } from '@/components/SkippedTestDialog';
+import { testVaultInstructions } from '@/lib/transaction/simulateVaultInstructions';
 import {
   createDepositSolInstruction,
   describeDepositSolSimulationError,
@@ -171,21 +172,11 @@ export function DepositXntDialog() {
 
       // Simulate against live state before proposing, so a deposit the pool would
       // reject fails here instead of after the members have approved it.
-      // If the simulation can't run (RPC hiccup), warn and proceed.
-      const simulation = await simulateVaultInstructions(
-        connection,
-        wallet.publicKey,
-        depositInstructions
-      );
-      if (!simulation.ok) {
-        if (simulation.simulated) {
-          throw new Error(describeDepositSolSimulationError(simulation));
-        }
-        console.warn(
-          'Pre-proposal simulation could not run; proceeding without it:',
-          simulation.error
-        );
-      }
+      // If the simulation can't run (RPC hiccup), the member decides.
+      await testVaultInstructions(connection, wallet.publicKey, depositInstructions, {
+        describeError: describeDepositSolSimulationError,
+        onSkipped: askAboutSkippedTest,
+      });
 
       const blockhash = (await connection.getLatestBlockhash()).blockhash;
 
@@ -196,7 +187,13 @@ export function DepositXntDialog() {
         recentBlockhash: blockhash,
       });
 
-      const transactionIndex = BigInt(Number(multisigInfo.transactionIndex) + 1);
+      // Read after the test: its question can stay open while other proposals are created.
+      const currentMultisig = await multisig.accounts.Multisig.fromAccountAddress(
+        // @ts-ignore
+        connection,
+        new PublicKey(multisigAddress)
+      );
+      const transactionIndex = BigInt(Number(currentMultisig.transactionIndex) + 1);
 
       // Create multisig instructions
       // For multisig vault transactions, the vault needs to sign

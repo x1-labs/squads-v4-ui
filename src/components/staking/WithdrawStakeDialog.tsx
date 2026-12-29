@@ -40,8 +40,9 @@ import {
   lamportsToInput,
   toLamports,
 } from '@/lib/staking/withdrawCheck';
+import { askAboutSkippedTest } from '@/components/SkippedTestDialog';
 import {
-  simulateVaultInstructions,
+  testVaultInstructions,
   describeVaultSimulationError,
 } from '@/lib/transaction/simulateVaultInstructions';
 import { useValidatorsMetadata } from '@/hooks/useValidatorMetadata';
@@ -209,17 +210,11 @@ export function WithdrawStakeDialog({
     // Simulate against live chain state before creating the proposal, so a stake
     // that isn't actually closeable yet fails HERE — not as a revert after the
     // multisig members have already approved it. If the simulation can't run (RPC
-    // hiccup), warn and proceed rather than block a withdrawal that would succeed.
-    const simulation = await simulateVaultInstructions(connection, wallet.publicKey, instructions);
-    if (!simulation.ok) {
-      if (simulation.simulated) {
-        throw describeVaultSimulationError(simulation);
-      }
-      console.warn(
-        'Pre-proposal simulation could not run; proceeding without it:',
-        simulation.error
-      );
-    }
+    // hiccup), the member decides, so it can't block a withdrawal that would succeed.
+    await testVaultInstructions(connection, wallet.publicKey, instructions, {
+      describeError: describeVaultSimulationError,
+      onSkipped: askAboutSkippedTest,
+    });
 
     const multisigInfo = await multisig.accounts.Multisig.fromAccountAddress(
       // @ts-ignore
@@ -517,7 +512,7 @@ export function WithdrawStakeDialog({
                 id: 'transaction',
                 loading: 'Creating withdraw transaction...',
                 success: proposedMessage('Withdraw proposed.', canVote),
-                error: (e) => `Failed to propose: ${e}`,
+                error: (e) => `Failed to propose: ${e instanceof Error ? e.message : e}`,
               })
             }
             disabled={!canInitiate || !selectedAccountInfo || !isAmountValid}
