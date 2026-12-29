@@ -12,7 +12,9 @@ import { useQueryClient } from '@tanstack/react-query';
 import { describeSendError, signSendAndConfirm } from '../lib/transaction/signSendAndConfirm';
 import { toastSteps } from '../lib/transaction/toastSteps';
 import { approvalStep } from '../lib/transaction/batchPlan';
+import { confirmTokenPayments, loadDestinationsToApprove } from '../lib/transaction/tokenPayments';
 import { NEEDS_VOTE } from '../lib/transaction/proposalInstructions';
+import { askAboutTokenPayments } from './transactionQuestions';
 import { DisabledReason } from './DisabledReason';
 import { UnreadPartsDialog } from './UnreadPartsDialog';
 
@@ -77,6 +79,26 @@ const ApproveButton = ({
       }
       const activateOnly = step === 'activate';
 
+      // The page read the owners of the token accounts when it loaded. They can
+      // have changed since, so read them again each time before the wallet asks.
+      const destinations = activateOnly
+        ? []
+        : await loadDestinationsToApprove({
+            connection,
+            multisigPda: new PublicKey(multisigPda),
+            transactionIndex,
+            programId: actualProgramId,
+          });
+      const acceptedPayments = new Set<string>();
+      const confirmPayments = () =>
+        confirmTokenPayments(
+          connection,
+          destinations,
+          (payments) => askAboutTokenPayments(payments, 'Approve'),
+          acceptedPayments
+        );
+      await confirmPayments();
+
       if (proposalStatus === 'None' && !activateOnly) {
         const createProposalInstruction = multisig.instructions.proposalCreate({
           multisigPda: new PublicKey(multisigPda),
@@ -128,7 +150,9 @@ const ApproveButton = ({
             : {
                 signing: 'Approve in your wallet...',
                 confirming: 'Confirming approval...',
-              }
+              },
+          'transaction',
+          confirmPayments
         ),
       });
 

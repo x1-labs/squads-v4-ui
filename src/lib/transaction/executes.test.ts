@@ -9,6 +9,13 @@ import {
   TransactionMessage,
 } from '@solana/web3.js';
 import type { AccountInfo, Connection } from '@solana/web3.js';
+import {
+  AuthorityType,
+  createAssociatedTokenAccountIdempotentInstruction,
+  createSetAuthorityInstruction,
+  createTransferInstruction,
+  getAssociatedTokenAddressSync,
+} from '@solana/spl-token';
 import * as multisig from '@sqds/multisig';
 import { createMemoInstruction } from '../utils/memoInstruction.ts';
 import { consentCovers, loadExecutes, programsSignedBy } from './executes.ts';
@@ -279,6 +286,53 @@ describe('loadExecutes', () => {
     ]);
     assert.equal(executes.length, 2);
     assert.deepEqual(signedPrograms, [attacker.toBase58()]);
+  });
+
+  test('gives each part of a batch its own token accounts', async () => {
+    const mint = key();
+    const source = getAssociatedTokenAddressSync(mint, vault, true);
+    const payeeAta = getAssociatedTokenAddressSync(mint, payee);
+    const planted = key();
+    const { executes } = await load([
+      [transactionPda, batch(4, 1)],
+      batchTransaction(1, [createTransferInstruction(source, key(), vault, 5n)]),
+      batchTransaction(2, [
+        createAssociatedTokenAccountIdempotentInstruction(vault, payeeAta, payee, mint),
+      ]),
+      batchTransaction(3, [
+        createTransferInstruction(source, payeeAta, vault, 5n),
+        createTransferInstruction(source, planted, vault, 5n),
+      ]),
+      batchTransaction(4, [payFrom(vault)]),
+    ]);
+    assert.deepEqual(
+      executes.map((e) => e.destinations.map((d) => [d.account, d.createdFor])),
+      [
+        [],
+        [
+          [payeeAta.toBase58(), payee.toBase58()],
+          [planted.toBase58(), null],
+        ],
+        [],
+      ]
+    );
+  });
+
+  // After part 1 the chain tells who owns the account, so part 2 must read it then.
+  test('separates what a part sees before the batch starts from what it sees later', async () => {
+    const mint = key();
+    const vaultAta = getAssociatedTokenAddressSync(mint, vault, true);
+    const { AccountOwner } = AuthorityType;
+    const { executes, ownerChanges } = await load([
+      [transactionPda, batch(2, 0)],
+      batchTransaction(1, [createSetAuthorityInstruction(vaultAta, vault, AccountOwner, payee)]),
+      batchTransaction(2, [createTransferInstruction(key(), vaultAta, vault, 5n)]),
+    ]);
+    const [before] = executes[1].destinations;
+    const [now] = executes[1].destinationsNow;
+    assert.ok(before.problem?.includes(payee.toBase58()));
+    assert.deepEqual([now.account, now.problem], [vaultAta.toBase58(), null]);
+    assert.deepEqual(ownerChanges, [vaultAta.toBase58()]);
   });
 
   test('fails when a transaction of the batch cannot be read', async () => {

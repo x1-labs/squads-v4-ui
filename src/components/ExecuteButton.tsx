@@ -16,10 +16,14 @@ import { getPriorityFeeMicroLamports } from '../lib/transaction/priorityFee';
 import { describeSendError, signSendAndConfirmV0 } from '../lib/transaction/signSendAndConfirm';
 import { consentCovers, loadExecutes } from '../lib/transaction/executes';
 import type { SignatureConsent } from '../lib/transaction/executes';
+import { confirmTokenPayments, readTokenPayments } from '../lib/transaction/tokenPayments';
+import type { TokenDestination } from '../lib/transaction/tokenPayments';
 import { toastSteps } from '../lib/transaction/toastSteps';
 import { useTimeLockStatus } from '@/hooks/useTimeLockStatus';
 import { formatCountdown } from '@/lib/timeLock';
 import { MemberSignatureWarning } from './MemberSignatureWarning';
+import { TokenPaymentList } from './TokenPaymentList';
+import { askAboutTokenPayments } from './transactionQuestions';
 
 type ExecuteButtonProps = {
   multisigPda: string;
@@ -70,8 +74,9 @@ const ExecuteButton = ({
       member,
     });
 
-  // Programs that would get the member's own signature, looked up when the
-  // dialog opens. Undefined until known, which keeps Execute disabled.
+  // Programs that would get the member's own signature, and who gets the tokens,
+  // looked up when the dialog opens. Undefined until known, which keeps Execute
+  // disabled.
   const member = wallet.publicKey;
   const signatureCheck = useQuery({
     queryKey: [
@@ -79,9 +84,21 @@ const ExecuteButton = ({
       { rpcUrl, programId, multisigPda, transactionIndex, member: member?.toBase58() },
     ],
     enabled: isOpen && !!member,
-    queryFn: async () => (await prepare(member!)).signedPrograms,
+    queryFn: async () => {
+      const { executes, signedPrograms } = await prepare(member!);
+      const destinations = executes.flatMap((execute) => execute.destinations);
+      // Shown here, and read again before each signature.
+      return { signedPrograms, payments: await readTokenPayments(connection, destinations) };
+    },
+    gcTime: 0,
+    // Coming back from the wallet's window must not disable Execute for a moment.
+    refetchOnWindowFocus: false,
   });
-  const signedPrograms = signatureCheck.data;
+  // Owners can change, so never show the ones from the last time the dialog was open.
+  const isChecked = signatureCheck.isSuccess && !signatureCheck.isFetching;
+  const checkFailed = signatureCheck.isError && !signatureCheck.isFetching;
+  const signedPrograms = isChecked ? signatureCheck.data.signedPrograms : undefined;
+  const payments = isChecked ? signatureCheck.data.payments : undefined;
   const usesMemberSignature = !!signedPrograms && signedPrograms.length > 0;
   const hasConsent =
     !member || (!!signedPrograms && consentCovers(consent, member, signedPrograms));
@@ -164,6 +181,18 @@ const ExecuteButton = ({
 
     console.log('[ExecuteButton] Built', executes.length, 'transaction(s) data');
 
+    // The owner of a token account can change after the approvals. Ask about all
+    // of them before the first transaction is sent.
+    const acceptedPayments = new Set<string>();
+    const confirmPayments = (destinations: TokenDestination[]) =>
+      confirmTokenPayments(
+        connection,
+        destinations,
+        (open) => askAboutTokenPayments(open, 'Execute'),
+        acceptedPayments
+      );
+    await confirmPayments(executes.flatMap((execute) => execute.destinations));
+
     // Each execute runs the full pipeline on its own: simulate to size compute
     // (the dialog's value is a floor the user can raise), fresh blockhash, sign,
     // rebroadcast until confirmed. Strictly in order — a batch's executes are
@@ -177,17 +206,23 @@ const ExecuteButton = ({
     for (let i = 0; i < executes.length; i++) {
       const position = executes.length > 1 ? ` ${i + 1} of ${executes.length}` : '';
       try {
+        // Signing the ones before it can have taken minutes.
+        if (i > 0) await confirmPayments(executes[i].destinationsNow);
         signatures.push(
           await signSendAndConfirmV0(connection, wallet, [executes[i].instruction], {
             lookupTables: executes[i].lookupTableAccounts,
             label: executes.length > 1 ? `ExecuteButton tx ${i + 1}` : 'ExecuteButton',
             priorityFeeMicroLamports: priorityFeeLamports,
             minComputeUnits: computeUnitBudget,
-            onStep: toastSteps({
-              preparing: `Simulating transaction${position}...`,
-              signing: `Approve transaction${position} in your wallet...`,
-              confirming: `Confirming transaction${position}...`,
-            }),
+            onStep: toastSteps(
+              {
+                preparing: `Simulating transaction${position}...`,
+                signing: `Approve transaction${position} in your wallet...`,
+                confirming: `Confirming transaction${position}...`,
+              },
+              'transaction',
+              () => confirmPayments(executes[i].destinationsNow)
+            ),
           })
         );
       } catch (error) {
@@ -294,6 +329,7 @@ const ExecuteButton = ({
           onChange={(e) => setComputeUnitBudget(Number(e.target.value))}
           value={computeUnitBudget}
         />
+        {payments && payments.length > 0 && <TokenPaymentList payments={payments} />}
         {member && usesMemberSignature && (
           <MemberSignatureWarning
             member={member.toBase58()}
@@ -305,12 +341,10 @@ const ExecuteButton = ({
           />
         )}
         {member && !signedPrograms && (
-          <p
-            className={`text-sm ${signatureCheck.isError ? 'text-destructive' : 'text-muted-foreground'}`}
-          >
-            {signatureCheck.isError
-              ? "Could not read this transaction, so it is not known if it uses your own wallet's signature. Close this dialog and try again."
-              : "Checking if this proposal uses your own wallet's signature..."}
+          <p className={`text-sm ${checkFailed ? 'text-destructive' : 'text-muted-foreground'}`}>
+            {checkFailed
+              ? "Could not read this transaction, so it is not known who gets its tokens or if it uses your own wallet's signature. Close this dialog and try again."
+              : "Checking who gets the tokens and if this proposal uses your own wallet's signature..."}
           </p>
         )}
         <Button

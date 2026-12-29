@@ -8,6 +8,8 @@ import type {
 import { loadSquadsTransaction } from '../squadsAccounts';
 import type { SquadsTransaction } from '../squadsAccounts';
 import { spendingLimitAccountsForActions } from '../spendingLimits';
+import { tokenDestinations } from './tokenPayments';
+import type { TokenDestination } from './tokenPayments';
 
 export interface ExecuteTarget {
   connection: Connection;
@@ -22,6 +24,10 @@ export interface ExecuteTarget {
 export interface Execute {
   instruction: TransactionInstruction;
   lookupTableAccounts: AddressLookupTableAccount[];
+  /** The token accounts it pays into, given what the executes before it do. */
+  destinations: TokenDestination[];
+  /** The same once the executes before it have run, so that the chain says who owns them. */
+  destinationsNow: TokenDestination[];
 }
 
 export interface PreparedExecutes {
@@ -29,6 +35,8 @@ export interface PreparedExecutes {
   executes: Execute[];
   /** See programsSignedBy. Covers all of `executes`. */
   signedPrograms: string[];
+  /** Token accounts that have another owner after `executes`. */
+  ownerChanges: string[];
 }
 
 /**
@@ -87,6 +95,34 @@ export function consentCovers(
   );
 }
 
+/** Adds who gets the tokens, from the lookup tables that the executes already loaded. */
+function withDestinations(
+  parts: (Pick<Execute, 'instruction' | 'lookupTableAccounts'> & {
+    message: multisig.generated.VaultTransactionMessage;
+  })[]
+): Pick<PreparedExecutes, 'executes' | 'ownerChanges'> {
+  const tables = new Map(
+    parts
+      .flatMap((part) => part.lookupTableAccounts)
+      .map((t) => [t.key.toBase58(), { addresses: t.state.addresses }])
+  );
+  const changed = new Map<string, string>();
+  const destinations = tokenDestinations(
+    parts.map((part) => part.message),
+    tables,
+    changed
+  );
+  return {
+    executes: parts.map(({ message, instruction, lookupTableAccounts }, i) => ({
+      instruction,
+      lookupTableAccounts,
+      destinations: destinations[i],
+      destinationsNow: tokenDestinations([message], tables)[0],
+    })),
+    ownerChanges: [...changed.keys()],
+  };
+}
+
 /**
  * The execute instructions of an approved transaction. A Squads batch is read
  * to its end first, so the caller knows what every part does before it sends one.
@@ -110,7 +146,11 @@ export async function prepareExecutes(
       ),
       programId,
     });
-    return { executes: [{ instruction, lookupTableAccounts: [] }], signedPrograms: [] };
+    return {
+      executes: [{ instruction, lookupTableAccounts: [], destinations: [], destinationsNow: [] }],
+      signedPrograms: [],
+      ownerChanges: [],
+    };
   }
 
   if (transaction.kind === 'vault') {
@@ -123,7 +163,7 @@ export async function prepareExecutes(
     });
     const { message } = transaction.account;
     return {
-      executes: [execute],
+      ...withDestinations([{ message, ...execute }]),
       signedPrograms: programsSignedBy(member, message, execute.lookupTableAccounts),
     };
   }
@@ -143,13 +183,14 @@ export async function prepareExecutes(
         }),
       ]);
       return {
-        execute,
+        ...execute,
+        message,
         signedPrograms: programsSignedBy(member, message, execute.lookupTableAccounts),
       };
     })
   );
   return {
-    executes: parts.map((part) => part.execute),
+    ...withDestinations(parts),
     signedPrograms: [...new Set(parts.flatMap((part) => part.signedPrograms))],
   };
 }

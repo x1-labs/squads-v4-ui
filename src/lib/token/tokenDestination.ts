@@ -74,7 +74,7 @@ export function readMint(address: string, info: AccountInfo<Buffer> | null): Min
   }
 }
 
-function isAssociatedAccount(
+export function isAssociatedAccount(
   address: string,
   owner: string | undefined,
   mint: string | undefined,
