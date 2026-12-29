@@ -1,0 +1,60 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended", "helpers:pinGitHubActionDigests"],
+  "timezone": "America/Los_Angeles",
+  "schedule": ["before 9am on monday"],
+  "labels": ["dependencies"],
+  "reviewers": ["copilot-pull-request-reviewer[bot]"],
+  "prConcurrentLimit": 10,
+  "prHourlyLimit": 0,
+  "minimumReleaseAge": "3 days",
+  "minimumReleaseAgeBehaviour": "timestamp-optional",
+  "internalChecksFilter": "strict",
+  "major": {
+    "dependencyDashboardApproval": true
+  },
+  "enabledManagers": ["dockerfile", "github-actions", "npm"],
+  "npm": {
+    "lockFileMaintenance": {
+      "description": "Updates the indirect dependencies. The 3-day wait does not apply to them, so this runs only after approval on the Dependency Dashboard.",
+      "enabled": true,
+      "dependencyDashboardApproval": true
+    }
+  },
+  "prBodyNotes": [
+    "Merging deploys the mainnet, testnet and Solana mainnet sites: Vercel builds production from every merge to main. No CI runs the unit tests, so run `yarn test` on this branch with Node 22 and check the Vercel previews first."
+  ],
+  "packageRules": [
+    {
+      "description": "Non-major JavaScript updates in one PR.",
+      "matchManagers": ["npm"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "javascript dependencies"
+    },
+    {
+      "description": "GitHub Actions: all non-major pin updates in one PR.",
+      "matchManagers": ["github-actions"],
+      "matchUpdateTypes": ["minor", "patch", "digest", "pin", "pinDigest"],
+      "groupName": "github actions"
+    },
+    {
+      "description": "The packages that build, read and sign transactions. They move in their own group, which waits for approval on the Dependency Dashboard. Without the group they would hold back the weekly JavaScript group.",
+      "matchPackageNames": [
+        "@coral-xyz/anchor",
+        "@x1-labs/spl-stake-pool",
+        "/^@anchor-lang//",
+        "/^@anza-xyz//",
+        "/^@metaplex-foundation//",
+        "/^@solana//",
+        "/^@sqds//"
+      ],
+      "groupName": "solana and anchor",
+      "dependencyDashboardApproval": true
+    },
+    {
+      "description": "Node stays on 22 or lower, the version in the settings of the three Vercel projects, which Renovate does not manage. Change those first.",
+      "matchPackageNames": ["node", "@types/node"],
+      "allowedVersions": "<23"
+    }
+  ]
+}
