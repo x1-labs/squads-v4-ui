@@ -44,7 +44,14 @@ export const ANCHOR_ERRORS = {
   ConstraintHasOne: 2001,
   ConstraintSeeds: 2006,
   ConstraintAddress: 2012,
+  AccountNotInitialized: 3012,
 } as const;
+
+/**
+ * Why an account has no value, when that is known: it does not exist, or an
+ * earlier instruction in the proposal creates it. Otherwise the read failed.
+ */
+export type Absence = 'missing' | 'created earlier';
 
 export const U64_MAX = BigInt('18446744073709551615');
 
@@ -83,18 +90,36 @@ export function checkTreasuryAccount(
   }
 }
 
+function noteAbsent(
+  result: PreflightResult,
+  what: string,
+  skipped: string,
+  absence: Absence | undefined
+): void {
+  if (absence === 'missing') {
+    rejectConstraint(result, 'AccountNotInitialized', `${what} does not exist`);
+  } else if (absence === 'created earlier') {
+    result.unverified.push(
+      `${what} is created by an earlier instruction in this proposal — ${skipped}`
+    );
+  } else {
+    result.unverified.push(`${what} account could not be read — ${skipped}`);
+  }
+}
+
 /**
  * `has_one = admin` (and `!paused` where the handler requires it). `treasury`
- * is null when it could not be read.
+ * is null when there is nothing to check against; `absence` says why.
  */
 export function checkAdminGuards(
   result: PreflightResult,
   treasury: TreasuryFacts | null,
   signer: string | undefined,
-  requiresUnpaused: boolean
+  requiresUnpaused: boolean,
+  absence?: Absence
 ): void {
   if (!treasury) {
-    result.unverified.push('Treasury account could not be read — admin and pause checks skipped');
+    noteAbsent(result, 'Treasury', 'admin and pause checks skipped', absence);
     return;
   }
   if (signer && signer !== treasury.admin) {
@@ -155,10 +180,11 @@ export function checkU64(result: PreflightResult, value: bigint | null, what: st
 /** `cancel_grant` / `replace_beneficiary`: the grant must be `Active` with no claims. */
 export function checkGrantUntouched(
   result: PreflightResult,
-  grant: { status: string | null; hasClaims: boolean } | null
+  grant: { status: string | null; hasClaims: boolean } | null,
+  absence?: Absence
 ): void {
   if (!grant) {
-    result.unverified.push('Grant account could not be read — status and claims not verified');
+    noteAbsent(result, 'Grant', 'status and claims not verified', absence);
     return;
   }
   if (grant.status !== 'Active') {

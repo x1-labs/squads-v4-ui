@@ -1,5 +1,6 @@
 import React from 'react';
 import { InstructionSummaryProps } from '@/lib/instructions/types';
+import { readMemo } from '@/lib/instructions/memo';
 
 /**
  * Summary component for Memo instructions
@@ -13,15 +14,7 @@ export const MemoSummary: React.FC<InstructionSummaryProps> = ({ instruction }) 
     return null;
   }
 
-  // Check if memo is hex and try to decode
-  let displayText = memoText;
-  if (typeof memoText === 'string' && memoText.match(/^[0-9a-fA-F]+$/)) {
-    try {
-      displayText = Buffer.from(memoText, 'hex').toString('utf8');
-    } catch {
-      // If decoding fails, use original text
-    }
-  }
+  const { text, isValidText, hexReading } = readMemo(memoText, args.hexData);
 
   return (
     <div className="space-y-2 text-sm">
@@ -44,13 +37,21 @@ export const MemoSummary: React.FC<InstructionSummaryProps> = ({ instruction }) 
         <div className="flex-1">
           <div className="font-semibold text-blue-600 dark:text-blue-400">Memo</div>
           <div className="mt-1 rounded-lg border border-border/50 bg-muted/30 p-3">
-            <p className="whitespace-pre-wrap break-words text-foreground">{displayText}</p>
-            {displayText.length > 100 && (
-              <div className="mt-2 text-xs text-muted-foreground">
-                {displayText.length} characters
-              </div>
+            <p className="whitespace-pre-wrap break-words text-foreground">{text}</p>
+            {text.length > 100 && (
+              <div className="mt-2 text-xs text-muted-foreground">{text.length} characters</div>
             )}
           </div>
+          {hexReading !== null && (
+            <div className="mt-1 break-words text-xs text-muted-foreground">
+              Read as hex, this memo says: {hexReading}
+            </div>
+          )}
+          {!isValidText && (
+            <div className="mt-1 break-all text-xs text-amber-600 dark:text-amber-400">
+              This memo is not valid text. Its bytes in hex: {args.hexData}
+            </div>
+          )}
         </div>
       </div>
     </div>

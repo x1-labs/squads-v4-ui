@@ -3,7 +3,12 @@ import assert from 'node:assert/strict';
 import anchor from '@coral-xyz/anchor';
 import { Keypair, PublicKey } from '@solana/web3.js';
 import * as multisig from '@sqds/multisig';
-import { NATIVE_MINT_ADDRESS, decodeConfigAction, formatUnits } from './configAction.ts';
+import {
+  NATIVE_MINT_ADDRESS,
+  SPL_AMOUNT_NOTE,
+  decodeConfigAction,
+  formatUnits,
+} from './configAction.ts';
 
 const { ConfigTransaction } = multisig.accounts;
 const { Period } = multisig.types;
@@ -98,11 +103,28 @@ describe('decodeConfigAction: AddSpendingLimit', () => {
       vaultIndex: 2,
       mint: usdcMint.toBase58(),
       amountBaseUnits: '250000000',
+      amountNote: SPL_AMOUNT_NOTE,
       period: 'Week',
       members: [member.toBase58(), createKey.toBase58()],
       destinations: [destination.toBase58()],
       createKey: createKey.toBase58(),
     });
+  });
+
+  test('an SPL amount is never shown scaled, whatever the mint', () => {
+    const decoded = decodeOne({
+      __kind: 'AddSpendingLimit',
+      createKey,
+      vaultIndex: 0,
+      mint: Keypair.generate().publicKey,
+      amount: 1_000_000_000,
+      period: Period.Day,
+      members: [member],
+      destinations: [],
+    });
+    assert.equal(decoded.amount, undefined);
+    assert.equal(decoded.amountBaseUnits, '1000000000');
+    assert.match(decoded.amountNote, /base units/);
   });
 
   test('keeps amounts above 2^53 exact', () => {

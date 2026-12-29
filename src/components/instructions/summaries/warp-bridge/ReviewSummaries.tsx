@@ -24,6 +24,7 @@ import {
   SummaryShell,
   ValueChange,
   accountByName,
+  useMatchNote,
   usePreflightHeadline,
 } from './shared';
 import { useBridgeFacts, useBridgeTokenFromRegistryAccount, useIncomingMsg } from './hooks';
@@ -66,7 +67,12 @@ export const BridgeSetManualReviewSummary: React.FC<InstructionSummaryProps> = (
   const enabled = instruction.args?.enabled === true;
   const current = facts.manualReviewEnabled;
   const changed = decoded && current !== undefined && current !== enabled;
-  const unchanged = decoded && current !== undefined && !changed;
+  const matchNote = useMatchNote(
+    decoded && current === enabled,
+    enabled ? 'hold every inbound transfer on this chain' : 'turn manual review off'
+  );
+  // Disabling moves the cutoff even when review is off already.
+  const skewMinutes = MANUAL_REVIEW_CLOCK_SKEW_SECONDS / 60;
 
   const preflight = emptyPreflight();
   const roles = resolveRolesSlot(
@@ -94,12 +100,14 @@ export const BridgeSetManualReviewSummary: React.FC<InstructionSummaryProps> = (
   const headline = usePreflightHeadline(preflight, loading, {
     subtitle: !decoded
       ? 'Changes manual review on this chain (direction could not be decoded)'
-      : unchanged
-        ? `Manual review is already ${enabled ? 'enabled' : 'disabled'} — this proposal changes nothing`
+      : matchNote
+        ? enabled
+          ? matchNote
+          : `${matchNote}. In any case, transfers sent up to ${skewMinutes} minutes after execution are held`
         : enabled
           ? 'Holds every inbound transfer on this chain until an operator releases it or sets a release time'
-          : `Transfers sent more than ${MANUAL_REVIEW_CLOCK_SKEW_SECONDS / 60} minutes after execution (and after any later existing cutoff) pay out on delivery again; earlier ones stay held`,
-    tone: !decoded ? 'amber' : unchanged ? 'gray' : enabled ? 'amber' : 'green',
+          : `Transfers sent more than ${skewMinutes} minutes after execution (and after any later existing cutoff) pay out on delivery again; earlier ones stay held`,
+    tone: !decoded || enabled || matchNote ? 'amber' : 'green',
   });
 
   return (

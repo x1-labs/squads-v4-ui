@@ -1,4 +1,7 @@
 import React from 'react';
+import { cautiousTone, matchesCurrentState } from '@/lib/instructions/currentState';
+import { isFinalProposalStatus } from '@/lib/preflight';
+import { useProposalStatus } from './proposalStatus';
 
 export type Tone =
   | 'blue'
@@ -112,5 +115,39 @@ export const ValueChange: React.FC<{ from: string; to: string; tone?: Tone }> = 
     <span className={`font-semibold ${TONE_TEXT[tone]}`}>{to}</span>
   </span>
 );
+
+/**
+ * Subtitle for an instruction whose values match the chain now. Null when they
+ * do not match, or when the proposal can no longer run: show the plain effect.
+ */
+export function useMatchNote(matches: boolean, effect: string, scope?: string): string | null {
+  const status = useProposalStatus();
+  return matches ? matchesCurrentState(effect, status, scope) : null;
+}
+
+/** `cautiousTone`, except that a closed proposal keeps the tone of what it did. */
+export function useCautiousTone(tone: Tone, value: unknown, loading: boolean): Tone {
+  const status = useProposalStatus();
+  return isFinalProposalStatus(status) ? tone : cautiousTone(tone, value, loading);
+}
+
+/** Says that on-chain state is still loading, does not exist or could not be read. */
+export const ReadNotice: React.FC<{ what: string; value: unknown; loading: boolean }> = ({
+  what,
+  value,
+  loading,
+}) => {
+  if (loading) {
+    return <div className="text-xs text-muted-foreground">Checking the {what}…</div>;
+  }
+  if (value !== null && value !== undefined) return null;
+  return (
+    <div className={`text-xs font-medium ${TONE_TEXT.amber}`}>
+      {value === null
+        ? `The ${what} does not exist on chain now.`
+        : `The ${what} could not be read. This card cannot show what changes.`}
+    </div>
+  );
+};
 
 export { accountByName, readPubkeyArg } from '@/lib/instructions/args';

@@ -18,8 +18,12 @@ import { useWallet } from '@solana/wallet-adapter-react';
 import { useWalletModal } from '@solana/wallet-adapter-react-ui';
 import { useQueryClient } from '@tanstack/react-query';
 import * as multisig from '@sqds/multisig';
-import { createDelegateStakeInstruction } from '@/lib/staking/validatorStakeUtils';
+import {
+  createDelegateStakeInstruction,
+  validateVoteAccount,
+} from '@/lib/staking/validatorStakeUtils';
 import { StakeAccountInfo as StakeAccountData } from '@/lib/staking/validatorStakeUtils';
+import { isPublickey } from '@/lib/isPublickey';
 import { toast } from 'sonner';
 import { signSendAndConfirmV0 } from '@/lib/transaction/signSendAndConfirm';
 import { toastSteps } from '@/lib/transaction/toastSteps';
@@ -84,11 +88,14 @@ export function RedelegateStakeDialog({
       setError(null);
 
       // Validate the validator vote account
-      let validatorPubkey: PublicKey;
-      try {
-        validatorPubkey = new PublicKey(validatorVoteAccount);
-      } catch {
+      if (!isPublickey(validatorVoteAccount)) {
         setError('Invalid validator vote account address');
+        return;
+      }
+      const validatorPubkey = new PublicKey(validatorVoteAccount);
+      const validationError = await validateVoteAccount(connection, validatorPubkey);
+      if (validationError) {
+        setError(validationError);
         return;
       }
 

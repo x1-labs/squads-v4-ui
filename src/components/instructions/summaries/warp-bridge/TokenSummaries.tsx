@@ -1,8 +1,10 @@
 import React from 'react';
 import { InstructionSummaryProps } from '@/lib/instructions/types';
+import { isFinalProposalStatus } from '@/lib/preflight';
 import { AddressWithButtons } from '@/components/AddressWithButtons';
 import {
   decodeSymbol,
+  formatBaseUnits,
   formatBps,
   formatDuration,
   formatLimit,
@@ -13,22 +15,40 @@ import {
   BridgeTokenTarget,
   DetailBlock,
   Field,
+  ReadNotice,
   SummaryShell,
+  Tone,
   ValueChange,
   accountByName,
+  readPubkeyArg,
   BridgePreflightBlock,
+  useCautiousTone,
+  useMatchNote,
   usePreflightHeadline,
 } from './shared';
-import { useBridgeFacts, useBridgeToken, useBridgeVault } from './hooks';
+import { useProposalStatus } from '../proposalStatus';
+import { useBridgeFacts, useBridgeToken, useBridgeVault, useMintInfo } from './hooks';
 import {
   PreflightResult,
   checkAuthority,
   checkPda,
   checkTokenLimits,
   emptyPreflight,
+  instructionIs,
+  reject,
   resolveRolesSlot,
 } from '@/lib/warpBridge/preflight';
-import { getBridgeRolesPda, getTokenRegistryPda } from '@/lib/warpBridge/accounts';
+import {
+  getBridgeRolesPda,
+  getBridgeVaultPda,
+  getTokenRegistryPda,
+} from '@/lib/warpBridge/accounts';
+import {
+  compareMintDecimals,
+  describeCollectorChange,
+  describeVaultChange,
+  isUnsetKey,
+} from '@/lib/warpBridge/tokenChecks';
 
 /** True when a submitted value differs from what is already on chain. */
 function differs(submitted: unknown, current: unknown): boolean {
@@ -49,36 +69,63 @@ export const BridgeRegisterTokenSummary: React.FC<InstructionSummaryProps> = ({
   instruction,
   connection,
 }) => {
-  const { localMint, registry } = useBridgeToken(instruction, connection);
+  const { localMint, registry, loading } = useBridgeToken(instruction, connection);
+  const mint = useMintInfo(connection, localMint);
   const admin = accountByName(instruction, 'admin', 2);
 
   const isNative = instruction.args?.is_native ?? null;
   const decimals =
     typeof instruction.args?.decimals === 'number' ? instruction.args.decimals : null;
   const symbol = typeof instruction.args?.symbol === 'string' ? instruction.args.symbol : null;
+  const check = compareMintDecimals(decimals, mint);
+  // The cap is in base units, so only the mint's own decimals give its real size.
+  const capDecimals = mint.state === 'found' ? mint.decimals : null;
+  const dailyCap = toBigInt(instruction.args?.daily_cap);
+  // Once executed, the entry on chain is the one this proposal created.
+  const isFinal = isFinalProposalStatus(useProposalStatus());
+  const alreadyRegistered = Boolean(registry) && !isFinal;
+  const known = useCautiousTone(
+    'cyan',
+    registry !== undefined && check.status === 'match' ? true : undefined,
+    loading
+  );
 
   return (
     <SummaryShell
       icon="🪙"
       title="Register Token"
       subtitle={
-        registry
+        alreadyRegistered
           ? `${symbol ?? 'This token'} is already registered — re-registering will fail`
-          : `Makes ${symbol ?? 'a new token'} bridgeable`
+          : check.status === 'mismatch'
+            ? 'Registers this token with the wrong decimals — see below'
+            : `Makes ${symbol ?? 'a new token'} bridgeable${check.status === 'unknown' ? `. ${check.text}` : ''}`
       }
-      tone={registry ? 'amber' : 'cyan'}
+      tone={check.status === 'mismatch' ? 'red' : alreadyRegistered ? 'amber' : known}
     >
       <DetailBlock>
-        <BridgeTokenTarget
-          localMint={localMint}
-          symbol={symbol}
-          decimals={decimals}
-          isNative={isNative}
+        {registry !== null && (
+          <ReadNotice what="token registry entry" value={registry} loading={loading} />
+        )}
+        {localMint && <AddressWithButtons address={localMint} label="Mint" />}
+        <Field
+          label="Symbol"
+          value={symbol ?? '—'}
+          hint="Chosen by this proposal. The program does not check it, so compare the mint address"
         />
         <Field
+          label="Decimals"
+          value={decimals ?? '—'}
+          hint={check.text}
+          tone={
+            check.status === 'match' ? undefined : check.status === 'mismatch' ? 'red' : 'amber'
+          }
+        />
+        <BridgeTokenTarget decimals={null} isNative={isNative} />
+        <Field
           label="Daily cap"
-          value={formatLimit(instruction.args?.daily_cap, decimals, symbol, 'No cap')}
-          hint="Total volume allowed per UTC day; 0 means uncapped"
+          value={formatLimit(dailyCap, capDecimals, symbol, 'No cap')}
+          hint={`${dailyCap === null ? '' : `${formatBaseUnits(dailyCap)}. `}Total volume allowed per UTC day; 0 means uncapped`}
         />
         {admin && <AddressWithButtons address={admin} label="Admin" />}
       </DetailBlock>
@@ -91,7 +138,10 @@ export const BridgeDeregisterTokenSummary: React.FC<InstructionSummaryProps> = (
   instruction,
   connection,
 }) => {
-  const { localMint, symbol, decimals, registry } = useBridgeToken(instruction, connection);
+  const { localMint, symbol, decimals, registry, loading } = useBridgeToken(
+    instruction,
+    connection
+  );
   const admin = accountByName(instruction, 'admin', 2);
 
   return (
@@ -102,6 +152,7 @@ export const BridgeDeregisterTokenSummary: React.FC<InstructionSummaryProps> = (
       tone="red"
     >
       <DetailBlock>
+        <ReadNotice what="token registry entry" value={registry} loading={loading} />
         <BridgeTokenTarget
           localMint={localMint}
           symbol={symbol}
@@ -174,23 +225,27 @@ export const BridgeUpdateTokenRegistrySummary: React.FC<InstructionSummaryProps>
   const pausing = included.some(
     (field) => field.key === 'paused' && instruction.args?.paused === true
   );
+  const settings = `${included.length} setting${included.length === 1 ? '' : 's'}`;
+  const matchNote = useMatchNote(
+    Boolean(registry) && included.length > 0 && changed.length === 0,
+    'set the values below'
+  );
 
   const subtitle = loading
     ? 'Comparing against the current registry entry…'
-    : !registry
-      ? `Sets ${included.length} setting${included.length === 1 ? '' : 's'} for ${symbol ?? 'this token'} (current entry unavailable)`
-      : changed.length === 0
-        ? `No effective change — all ${included.length} included setting${included.length === 1 ? '' : 's'} match the current entry`
-        : `${changed.length} of ${included.length} included setting${included.length === 1 ? '' : 's'} change for ${symbol ?? 'this token'}`;
+    : !registry || changed.length === 0
+      ? (matchNote ?? `Sets ${settings} for ${symbol ?? 'this token'}`)
+      : `${changed.length} of ${included.length} included setting${included.length === 1 ? '' : 's'} change for ${symbol ?? 'this token'}`;
 
   return (
     <SummaryShell
       icon={pausing ? '⏸️' : '⚙️'}
       title="Update Token Registry"
       subtitle={subtitle}
-      tone={pausing ? 'red' : changed.length > 0 ? 'amber' : 'blue'}
+      tone={pausing ? 'red' : 'amber'}
     >
       <DetailBlock>
+        <ReadNotice what="token registry entry" value={registry} loading={loading} />
         <BridgeTokenTarget localMint={localMint} symbol={symbol} decimals={decimals} />
       </DetailBlock>
 
@@ -216,7 +271,7 @@ export const BridgeUpdateTokenRegistrySummary: React.FC<InstructionSummaryProps>
                   ) : (
                     <span className={registry ? 'text-muted-foreground' : ''}>
                       {field.format(submitted)}
-                      {registry ? ' (unchanged)' : ''}
+                      {registry ? ' (same as now)' : ''}
                     </span>
                   )
                 }
@@ -248,25 +303,75 @@ export const BridgeSetTokenFeesSummary: React.FC<InstructionSummaryProps> = ({
   instruction,
   connection,
 }) => {
-  const { localMint, symbol, decimals, registry } = useBridgeToken(instruction, connection);
+  const { localMint, symbol, decimals, registry, loading } = useBridgeToken(
+    instruction,
+    connection
+  );
   const admin = accountByName(instruction, 'admin', 2);
 
   const flatFee = instruction.args?.flat_fee_amount;
   const bps = instruction.args?.percentage_fee_bps;
-  const collector = instruction.args?.fee_collector_ata;
+  const collector = readPubkeyArg(instruction.args?.fee_collector_ata);
+  const currentCollector = registry ? readPubkeyArg(registry.fee_collector_ata) : undefined;
 
   const flatChanged = registry && differs(flatFee, registry.flat_fee_amount);
   const bpsChanged = registry && differs(bps, registry.percentage_fee_bps);
+  const collectorChange = describeCollectorChange(collector, currentCollector);
+  const moved = ['changed', 'cleared'].includes(collectorChange.kind);
+  const matchNote = useMatchNote(
+    collectorChange.kind === 'same' && !flatChanged && !bpsChanged,
+    'set these fees and this fee account'
+  );
+  const charged = `Sets the fees charged in ${symbol ?? 'the token itself'} on every bridge-out`;
 
   return (
     <SummaryShell
       icon="🧾"
       title="Set Token Fees"
-      subtitle={`Fees charged in ${symbol ?? 'the token itself'} on every bridge-out`}
-      tone="gray"
+      subtitle={
+        matchNote ??
+        (collectorChange.kind === 'same'
+          ? charged
+          : `${collectorChange.text}${flatChanged || bpsChanged || !registry ? ', and sets the fees' : ''}`)
+      }
+      tone={moved ? 'red' : 'amber'}
     >
       <DetailBlock>
+        <ReadNotice what="token registry entry" value={registry} loading={loading} />
         <BridgeTokenTarget localMint={localMint} symbol={symbol} decimals={decimals} />
+      </DetailBlock>
+      <DetailBlock>
+        <div
+          className={`text-xs font-semibold ${moved ? 'text-red-600 dark:text-red-400' : 'text-muted-foreground'}`}
+        >
+          Account that receives the token fees
+        </div>
+        {collectorChange.kind !== 'same' &&
+          !loading &&
+          (!currentCollector ? (
+            <Field label="Now" value="Not known" tone="amber" />
+          ) : isUnsetKey(currentCollector) ? (
+            <Field label="Now" value="Not set" />
+          ) : (
+            <AddressWithButtons address={currentCollector} label="Now" />
+          ))}
+        {!collector ? (
+          <Field label="New" value="Could not be decoded" tone="amber" />
+        ) : isUnsetKey(collector) ? (
+          <Field
+            label="New"
+            value="Not set"
+            hint="With a token fee above 0, bridging this token out fails until an account is set"
+          />
+        ) : (
+          <AddressWithButtons
+            address={collector}
+            label={collectorChange.kind === 'same' ? 'Same as now' : 'New'}
+          />
+        )}
+        <div className="text-xs text-muted-foreground">
+          The program does not check who owns this account.
+        </div>
       </DetailBlock>
       <DetailBlock>
         <Field
@@ -294,7 +399,6 @@ export const BridgeSetTokenFeesSummary: React.FC<InstructionSummaryProps> = ({
             )
           }
         />
-        {collector && <AddressWithButtons address={String(collector)} label="Fees to" />}
         {admin && <AddressWithButtons address={admin} label="Admin" />}
       </DetailBlock>
     </SummaryShell>
@@ -309,7 +413,10 @@ export const BridgeSetWhaleLimitsSummary: React.FC<InstructionSummaryProps> = ({
   instruction,
   connection,
 }) => {
-  const { localMint, symbol, decimals, registry } = useBridgeToken(instruction, connection);
+  const { localMint, symbol, decimals, registry, loading } = useBridgeToken(
+    instruction,
+    connection
+  );
   const admin = accountByName(instruction, 'admin', 2);
 
   const threshold = instruction.args?.whale_threshold;
@@ -331,6 +438,7 @@ export const BridgeSetWhaleLimitsSummary: React.FC<InstructionSummaryProps> = ({
       tone="amber"
     >
       <DetailBlock>
+        <ReadNotice what="token registry entry" value={registry} loading={loading} />
         <BridgeTokenTarget localMint={localMint} symbol={symbol} decimals={decimals} />
       </DetailBlock>
       <DetailBlock>
@@ -373,7 +481,10 @@ export const BridgeInitializeVaultSummary: React.FC<InstructionSummaryProps> = (
   instruction,
   connection,
 }) => {
-  const { localMint, symbol, decimals, registry } = useBridgeToken(instruction, connection);
+  const { localMint, symbol, decimals, registry, loading } = useBridgeToken(
+    instruction,
+    connection
+  );
   const vaultAccount = accountByName(instruction, 'vault');
   const admin = accountByName(instruction, 'admin');
 
@@ -385,6 +496,7 @@ export const BridgeInitializeVaultSummary: React.FC<InstructionSummaryProps> = (
       tone="teal"
     >
       <DetailBlock>
+        <ReadNotice what="token registry entry" value={registry} loading={loading} />
         <BridgeTokenTarget
           localMint={localMint}
           symbol={symbol}
@@ -399,41 +511,62 @@ export const BridgeInitializeVaultSummary: React.FC<InstructionSummaryProps> = (
 };
 
 /**
- * `set_vault_balance` — admin override of the vault's recorded locked total.
- * This is accounting-only and does not move tokens, so the summary says so.
+ * `set_vault_balance` — root override of the vault's recorded locked total. It
+ * moves no tokens, but native payouts may not exceed the recorded total.
  */
 export const BridgeSetVaultBalanceSummary: React.FC<InstructionSummaryProps> = ({
   instruction,
   connection,
+  priorInstructions,
 }) => {
-  const { localMint, symbol, decimals } = useBridgeToken(instruction, connection);
+  const { vault, registry, loading } = useBridgeVault(instruction, connection, priorInstructions);
   const vaultAccount = accountByName(instruction, 'vault', 1);
   const admin = accountByName(instruction, 'admin', 2);
-  const { vault } = useBridgeVault(instruction, connection, localMint);
 
-  const totalLocked = instruction.args?.total_locked;
-  const changed = vault && differs(totalLocked, vault.total_locked);
+  const totalLocked = toBigInt(instruction.args?.total_locked);
+  const before = vault ? (vault.totalLocked ?? undefined) : vault;
+  const change = describeVaultChange(before, totalLocked, loading);
+
+  const decimals = registry ? registry.decimals : null;
+  const symbol = registry ? decodeSymbol(registry.symbol) : null;
+  const format = (value: unknown) => formatTokenUnits(value, decimals, symbol);
+  const wrongAccount =
+    vault?.mint !== undefined &&
+    vaultAccount !== getBridgeVaultPda(instruction.programId, vault.mint).toBase58();
+
+  const matchNote = useMatchNote(
+    change.kind === 'same',
+    `set the recorded total to ${format(totalLocked)}`
+  );
+  const tone: Tone = wrongAccount || change.kind === 'lowered' ? 'red' : 'amber';
 
   return (
     <SummaryShell
       icon="🧮"
       title="Set Vault Balance"
-      subtitle="Overwrites the vault's recorded locked total — accounting only, no tokens move"
-      tone="amber"
+      subtitle={
+        wrongAccount
+          ? 'This account is not the vault of the token it names, so the program would reject it'
+          : (matchNote ?? change.text)
+      }
+      tone={tone}
     >
       <DetailBlock>
-        <BridgeTokenTarget localMint={localMint} symbol={symbol} decimals={decimals} />
+        <ReadNotice what="vault account" value={vault} loading={loading} />
+        {vault && <ReadNotice what="token registry entry" value={registry} loading={loading} />}
+        <BridgeTokenTarget localMint={vault?.mint} symbol={symbol} decimals={decimals} />
         <Field
-          label="Total locked"
-          hint="Must match the vault's real token balance or bridging math will drift"
+          label="Recorded total"
+          hint={`${totalLocked === null ? '' : `New total: ${formatBaseUnits(totalLocked)}. `}Compare it with the tokens the vault really holds`}
           value={
-            changed ? (
+            change.kind === 'lowered' || change.kind === 'raised' ? (
               <ValueChange
-                from={formatTokenUnits(vault.total_locked, decimals, symbol)}
-                to={formatTokenUnits(totalLocked, decimals, symbol)}
+                from={format(before)}
+                to={format(totalLocked)}
+                tone={change.kind === 'lowered' ? 'red' : 'amber'}
               />
             ) : (
-              formatTokenUnits(totalLocked, decimals, symbol)
+              format(totalLocked)
             )
           }
         />
@@ -481,7 +614,10 @@ export const BridgeMigrateTokenRegistrySummary: React.FC<InstructionSummaryProps
   instruction,
   connection,
 }) => {
-  const { localMint, symbol, decimals, registry } = useBridgeToken(instruction, connection);
+  const { localMint, symbol, decimals, registry, loading } = useBridgeToken(
+    instruction,
+    connection
+  );
   const admin = accountByName(instruction, 'admin', 2);
 
   return (
@@ -492,6 +628,7 @@ export const BridgeMigrateTokenRegistrySummary: React.FC<InstructionSummaryProps
       tone="amber"
     >
       <DetailBlock>
+        <ReadNotice what="token registry entry" value={registry} loading={loading} />
         <BridgeTokenTarget localMint={localMint} symbol={symbol} decimals={decimals} />
         {registry && (
           <Field
@@ -515,15 +652,29 @@ function checkTokenRegistryAccount(
   instruction: InstructionSummaryProps['instruction'],
   localMint: string | undefined,
   registry: unknown,
-  loading: boolean
+  loading: boolean,
+  priorInstructions: InstructionSummaryProps['priorInstructions']
 ): void {
+  const passed = accountByName(instruction, 'token_registry', 1);
   checkPda(
     preflight,
-    accountByName(instruction, 'token_registry', 1),
+    passed,
     localMint ? getTokenRegistryPda(instruction.programId, localMint).toBase58() : undefined,
     'The token registry account'
   );
-  if (!loading && registry === null) {
+  if (loading || registry) return;
+  const registeredEarlier = (priorInstructions ?? []).some(
+    (prior) =>
+      instructionIs(prior, instruction.programId, 'register_token') &&
+      accountByName(prior, 'token_registry', 1) === passed
+  );
+  if (registeredEarlier) {
+    preflight.unverified.push(
+      'The token is registered by an earlier instruction in this proposal; its entry is not simulated'
+    );
+  } else if (registry === null) {
+    reject(preflight, 'AccountNotInitialized', 'This token is not registered');
+  } else {
     preflight.unverified.push(
       'Token registry entry could not be read — it must exist for this instruction to run'
     );
@@ -562,11 +713,21 @@ export const BridgeSetTokenPauseSummary: React.FC<InstructionSummaryProps> = ({
   // State as earlier instructions in this proposal leave it.
   const currentPaused = registryAccount ? facts.tokenPaused[registryAccount] : undefined;
   const changed = decoded && currentPaused !== undefined && currentPaused !== pausing;
-  const known = decoded && currentPaused !== undefined;
   const name = symbol ?? 'this token';
+  const matchNote = useMatchNote(
+    !loading && decoded && currentPaused === pausing,
+    `${pausing ? 'pause' : 'resume'} bridging of ${name}`
+  );
 
   const preflight = emptyPreflight();
-  checkTokenRegistryAccount(preflight, instruction, localMint, registry, loading);
+  checkTokenRegistryAccount(
+    preflight,
+    instruction,
+    localMint,
+    registry,
+    loading,
+    priorInstructions
+  );
   const roles = resolveRolesSlot(
     preflight,
     facts,
@@ -589,12 +750,11 @@ export const BridgeSetTokenPauseSummary: React.FC<InstructionSummaryProps> = ({
   }
   const headline = usePreflightHeadline(preflight, loading, {
     subtitle:
-      !loading && known && !changed
-        ? `${name} is already ${pausing ? 'paused' : 'active'} — this proposal changes nothing`
-        : pausing
-          ? `Stops bridging ${name} in and out of this chain until it is resumed`
-          : `Resumes bridging ${name} in and out of this chain`,
-    tone: !loading && known && !changed ? 'gray' : pausing ? 'red' : 'green',
+      matchNote ??
+      (pausing
+        ? `Stops bridging ${name} in and out of this chain until it is resumed`
+        : `Resumes bridging ${name} in and out of this chain`),
+    tone: pausing ? 'red' : 'green',
   });
 
   return (
@@ -677,7 +837,14 @@ export const BridgeSetTokenLimitsSummary: React.FC<InstructionSummaryProps> = ({
   );
 
   const preflight = emptyPreflight();
-  checkTokenRegistryAccount(preflight, instruction, localMint, registry, loading);
+  checkTokenRegistryAccount(
+    preflight,
+    instruction,
+    localMint,
+    registry,
+    loading,
+    priorInstructions
+  );
   const roles = resolveRolesSlot(
     preflight,
     facts,
@@ -687,13 +854,16 @@ export const BridgeSetTokenLimitsSummary: React.FC<InstructionSummaryProps> = ({
   );
   checkAuthority(preflight, facts, authority, 'operations', 'Unauthorized', roles);
   checkTokenLimits(preflight, instruction.args?.min_amount, instruction.args?.max_amount);
+  const matchNote = useMatchNote(
+    Boolean(registry) && changed.length === 0,
+    'set all three limits to the values below'
+  );
   const headline = usePreflightHeadline(preflight, loading, {
-    subtitle: !registry
-      ? `Sets the cap and transfer bounds for ${symbol ?? 'this token'} (current entry unavailable)`
-      : changed.length === 0
-        ? 'No effective change — all three limits match the current on-chain entry'
+    subtitle:
+      !registry || changed.length === 0
+        ? (matchNote ?? `Sets the cap and transfer bounds for ${symbol ?? 'this token'}`)
         : `${changed.length} of 3 limits change for ${symbol ?? 'this token'}`,
-    tone: registry && changed.length === 0 ? 'gray' : 'amber',
+    tone: 'amber',
   });
 
   return (
@@ -704,6 +874,7 @@ export const BridgeSetTokenLimitsSummary: React.FC<InstructionSummaryProps> = ({
       tone={headline.tone}
     >
       <DetailBlock>
+        <ReadNotice what="token registry entry" value={registry} loading={loading} />
         <BridgeTokenTarget localMint={localMint} symbol={symbol} decimals={decimals} />
       </DetailBlock>
       <DetailBlock>
@@ -723,7 +894,7 @@ export const BridgeSetTokenLimitsSummary: React.FC<InstructionSummaryProps> = ({
                 ) : (
                   <span className={registry ? 'text-muted-foreground' : ''}>
                     {format(submitted)}
-                    {registry ? ' (unchanged)' : ''}
+                    {registry ? ' (same as now)' : ''}
                   </span>
                 )
               }

@@ -3,15 +3,16 @@ import { createUmi } from '@metaplex-foundation/umi-bundle-defaults';
 import { safeFetchMetadata, findMetadataPda } from '@metaplex-foundation/mpl-token-metadata';
 import { publicKey } from '@metaplex-foundation/umi';
 import {
-  getMint,
+  unpackMint,
   TOKEN_2022_PROGRAM_ID,
   TOKEN_PROGRAM_ID,
   ExtensionType,
   getExtensionData,
   Mint,
 } from '@solana/spl-token';
-import { RPC_URL_STORAGE_KEY } from '@/hooks/useSettings';
 import { unpack } from '@solana/spl-token-metadata';
+import { getLoadRemoteImages } from '../remoteImagesSetting';
+import { cleanText, fetchImageUrl, remoteImageUrl } from '../untrustedMetadata';
 
 export interface TokenMetadata {
   symbol?: string;
@@ -26,7 +27,22 @@ interface MintWithProgram {
   programId: PublicKey;
 }
 
-const metadataCache = new Map<string, TokenMetadata>();
+/** What the chain says about a token. The name and symbol come from nowhere else. */
+interface OnChainMetadata {
+  name?: string;
+  symbol?: string;
+  uri?: string;
+}
+
+const MAX_NAME_LENGTH = 64;
+const MAX_SYMBOL_LENGTH = 20;
+
+// Keyed by RPC endpoint and mint: one endpoint's answers must not outlive a
+// switch to another. Null means the token has no metadata. A failed read is
+// never stored.
+const metadataCache = new Map<string, OnChainMetadata | null>();
+/** Image of each metadata file that was read, by the file's URL. */
+const imageCache = new Map<string, string | undefined>();
 
 /**
  * Determine which token program a mint belongs to and return the mint info
@@ -52,10 +68,8 @@ async function getMintWithProgram(
     return null;
   }
 
-  // Now fetch the mint data with the correct program
   try {
-    const mintInfo = await getMint(connection, mintAddress, 'confirmed', programId);
-    return { mintInfo, programId };
+    return { mintInfo: unpackMint(mintAddress, accountInfo, programId), programId };
   } catch {
     return null;
   }
@@ -64,10 +78,7 @@ async function getMintWithProgram(
 /**
  * Extract Token 2022 on-chain metadata from mint info
  */
-function extractToken2022Metadata(
-  mintAddress: PublicKey,
-  mintInfo: Mint
-): TokenMetadata | null {
+function extractToken2022Metadata(mintInfo: Mint): OnChainMetadata | null {
   try {
     // Check if the mint has metadata extension
     if (!mintInfo.tlvData || mintInfo.tlvData.length === 0) {
@@ -82,130 +93,79 @@ function extractToken2022Metadata(
     const metadata = unpack(metadataExtension);
     if (!metadata) return null;
 
-    return {
-      address: mintAddress.toBase58(),
-      name: metadata.name || undefined,
-      symbol: metadata.symbol || undefined,
-      logoURI: metadata.uri || undefined,
-    };
+    return metadata;
   } catch {
     return null;
   }
 }
 
-/**
- * Fetch additional metadata from URI (for both Token 2022 and Metaplex)
- */
-async function fetchUriMetadata(
-  baseMetadata: TokenMetadata,
-  uri: string
-): Promise<TokenMetadata> {
-  try {
-    const response = await fetch(uri);
-    if (response.ok) {
-      const contentType = response.headers.get('content-type');
+async function readOnChainMetadata(
+  mintAddress: PublicKey,
+  connection: Connection
+): Promise<OnChainMetadata | null> {
+  // First, determine which token program owns this mint
+  const mintWithProgram = await getMintWithProgram(mintAddress, connection);
 
-      if (contentType && contentType.includes('application/json')) {
-        const jsonMetadata = await response.json();
-        if (jsonMetadata.image) {
-          baseMetadata.logoURI = jsonMetadata.image;
-        }
-        if (jsonMetadata.name) {
-          baseMetadata.name = jsonMetadata.name;
-        }
-        if (jsonMetadata.symbol) {
-          baseMetadata.symbol = jsonMetadata.symbol;
-        }
-      } else if (contentType && contentType.startsWith('image/')) {
-        baseMetadata.logoURI = uri;
-      }
-    }
-  } catch {
-    // Silently ignore URI fetch errors
+  // If it's a Token 2022 token, try to get on-chain metadata first
+  let metadata: OnChainMetadata | null = null;
+  if (mintWithProgram?.programId.equals(TOKEN_2022_PROGRAM_ID)) {
+    metadata = extractToken2022Metadata(mintWithProgram.mintInfo);
   }
-  return baseMetadata;
+
+  // Fall back to Metaplex metadata for both Token Program and Token 2022 tokens
+  if (!metadata) {
+    const umi = createUmi(connection.rpcEndpoint);
+    const metadataPda = findMetadataPda(umi, { mint: publicKey(mintAddress.toBase58()) });
+    metadata = await safeFetchMetadata(umi, metadataPda);
+  }
+
+  const name = cleanText(metadata?.name, MAX_NAME_LENGTH);
+  const symbol = cleanText(metadata?.symbol, MAX_SYMBOL_LENGTH);
+  return name || symbol ? { name, symbol, uri: remoteImageUrl(metadata?.uri) } : null;
+}
+
+async function loadImage(uri: string): Promise<string | undefined> {
+  if (!imageCache.has(uri)) {
+    try {
+      imageCache.set(uri, await fetchImageUrl(uri));
+    } catch (error) {
+      console.debug('Failed to load token metadata file', uri, error);
+    }
+  }
+  return imageCache.get(uri);
 }
 
 /**
- * Fetch token metadata supporting both Token Program and Token 2022
+ * Token metadata, supporting both Token Program and Token 2022. The name and
+ * symbol are the on-chain ones. `logoURI` is present only when the user turned
+ * remote images on, because the token's creator picks its host. Never rejects.
  */
 export async function getTokenMetadata(
   mintAddress: string | PublicKey,
   connection: Connection
 ): Promise<TokenMetadata> {
   const address = typeof mintAddress === 'string' ? mintAddress : mintAddress.toBase58();
-  const mintPublicKey = typeof mintAddress === 'string' ? new PublicKey(mintAddress) : mintAddress;
+  const fallbackSymbol = address.slice(0, 4) + '...';
+  const cacheKey = `${connection.rpcEndpoint}|${address}`;
 
-  if (metadataCache.has(address)) {
-    return metadataCache.get(address)!;
+  let metadata = metadataCache.get(cacheKey);
+  if (metadata === undefined) {
+    try {
+      metadata = await readOnChainMetadata(new PublicKey(address), connection);
+      metadataCache.set(cacheKey, metadata);
+    } catch (error) {
+      console.debug('Failed to fetch metadata for', address, error);
+      return { address, symbol: fallbackSymbol, name: 'Token name could not be read' };
+    }
   }
 
-  try {
-    // Always prefer the RPC URL from localStorage over the connection's endpoint
-    // because the wallet adapter connection might have a different RPC
-    const rpcUrl =
-      typeof window !== 'undefined' && localStorage.getItem(RPC_URL_STORAGE_KEY)
-        ? localStorage.getItem(RPC_URL_STORAGE_KEY)!
-        : connection.rpcEndpoint;
-
-    // First, determine which token program owns this mint
-    const mintWithProgram = await getMintWithProgram(mintPublicKey, connection);
-
-    // If it's a Token 2022 token, try to get on-chain metadata first
-    if (mintWithProgram && mintWithProgram.programId.equals(TOKEN_2022_PROGRAM_ID)) {
-      const token2022Metadata = extractToken2022Metadata(mintPublicKey, mintWithProgram.mintInfo);
-      if (token2022Metadata) {
-        // Fetch additional metadata from URI if available
-        if (token2022Metadata.logoURI) {
-          await fetchUriMetadata(token2022Metadata, token2022Metadata.logoURI);
-        }
-        metadataCache.set(address, token2022Metadata);
-        return token2022Metadata;
-      }
-    }
-
-    // Fall back to Metaplex metadata for both Token Program and Token 2022 tokens
-    const umi = createUmi(rpcUrl);
-    const mint = publicKey(address);
-    const metadataPda = findMetadataPda(umi, { mint });
-    const metadataAccount = await safeFetchMetadata(umi, metadataPda);
-
-    // If no Metaplex metadata exists, return fallback
-    if (!metadataAccount) {
-      const fallbackMetadata: TokenMetadata = {
-        address,
-        symbol: address.slice(0, 4) + '...',
-        name: 'Unknown Token',
-      };
-      metadataCache.set(address, fallbackMetadata);
-      return fallbackMetadata;
-    }
-
-    let metadata: TokenMetadata = {
-      address,
-      name: metadataAccount.name || undefined,
-      symbol: metadataAccount.symbol || undefined,
-      logoURI: metadataAccount.uri || undefined,
-    };
-
-    if (metadataAccount.uri) {
-      metadata = await fetchUriMetadata(metadata, metadataAccount.uri);
-    }
-
-    metadataCache.set(address, metadata);
-    return metadata;
-  } catch (error) {
-    console.debug('Failed to fetch metadata for', address, error);
-
-    const fallbackMetadata: TokenMetadata = {
-      address,
-      symbol: address.slice(0, 4) + '...',
-      name: 'Unknown Token',
-    };
-
-    metadataCache.set(address, fallbackMetadata);
-    return fallbackMetadata;
+  if (!metadata) {
+    return { address, symbol: fallbackSymbol, name: 'Unknown Token' };
   }
+
+  const { name, symbol, uri } = metadata;
+  const logoURI = uri && getLoadRemoteImages() ? await loadImage(uri) : undefined;
+  return { address, name, symbol, logoURI };
 }
 
 /**
@@ -232,4 +192,5 @@ export async function getMultipleTokenMetadata(
  */
 export function clearMetadataCache(): void {
   metadataCache.clear();
+  imageCache.clear();
 }

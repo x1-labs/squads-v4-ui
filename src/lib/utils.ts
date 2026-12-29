@@ -1,7 +1,9 @@
 import { type ClassValue, clsx } from 'clsx';
 import { twMerge } from 'tailwind-merge';
-import { types as multisigTypes, accounts } from '@sqds/multisig';
+import type { types as multisigTypes } from '@sqds/multisig';
 import { PublicKey, Connection } from '@solana/web3.js';
+import { lookUpSquad } from './squadLookup';
+import { isAddress } from './squadPath';
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
@@ -37,24 +39,26 @@ export const isMember = (publicKey: PublicKey, members: multisigTypes.Member[]) 
 
 export const validateSquadAddress = async (
   connection: Connection,
-  address: string
+  address: string,
+  programId: PublicKey
 ): Promise<{ isValid: boolean; error?: string }> => {
-  try {
-    const pubkey = new PublicKey(address);
+  if (!isAddress(address)) {
+    return { isValid: false, error: 'Invalid Solana address format' };
+  }
 
-    const accountInfo = await connection.getAccountInfo(pubkey);
-    if (!accountInfo) {
+  try {
+    const lookup = await lookUpSquad(connection, new PublicKey(address), programId);
+    if (lookup.status === 'missing') {
       return { isValid: false, error: 'Address does not exist on chain' };
     }
-
-    try {
-      // @ts-ignore - Connection type mismatch between versions
-      await accounts.Multisig.fromAccountAddress(connection, pubkey);
-      return { isValid: true };
-    } catch (e) {
-      return { isValid: false, error: 'Address is not a valid Squad (multisig)' };
+    if (lookup.status === 'not-a-squad') {
+      return { isValid: false, error: lookup.reason };
     }
+    return { isValid: true };
   } catch (e) {
-    return { isValid: false, error: 'Invalid Solana address format' };
+    return {
+      isValid: false,
+      error: 'Could not read this address from the RPC. Try again, or change the RPC in Settings.',
+    };
   }
 };

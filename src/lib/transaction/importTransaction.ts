@@ -2,6 +2,7 @@
 import * as multisig from '@sqds/multisig';
 import { Connection, PublicKey, TransactionMessage, VersionedMessage } from '@solana/web3.js';
 import { decodeAndDeserialize } from './decodeAndDeserialize';
+import { importProblem, reviewImport } from './importReview';
 import { WalletContextState } from '@solana/wallet-adapter-react';
 import { loadLookupTables } from './getAccountsForSimulation';
 import { signSendAndConfirmV0 } from '~/lib/transaction/signSendAndConfirm';
@@ -22,6 +23,14 @@ export const importTransaction = async (
   }
   try {
     const { message, version } = decodeAndDeserialize(tx);
+
+    const [vault] = multisig.getVaultPda({
+      multisigPda: new PublicKey(multisigPda),
+      index: vaultIndex,
+      programId: programId ? new PublicKey(programId) : multisig.PROGRAM_ID,
+    });
+    const problem = importProblem(reviewImport(message, vault, wallet.publicKey));
+    if (problem) throw problem;
 
     const multisigInfo = await multisig.accounts.Multisig.fromAccountAddress(
       // @ts-ignore

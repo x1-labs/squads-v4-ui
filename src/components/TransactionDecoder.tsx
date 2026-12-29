@@ -1,28 +1,75 @@
 import React, { useState, useEffect } from 'react';
 import { Connection, PublicKey } from '@solana/web3.js';
+import { Copy } from 'lucide-react';
+import { toast } from 'sonner';
 import { getDecoderInstance } from '../lib/transaction/decoderInstance';
 import { DecodedTransaction, DecodedInstruction } from '../lib/transaction/simpleDecoder';
+import type { VaultMessage } from '../lib/transaction/messageAccounts';
 import * as multisig from '@sqds/multisig';
 import { formatInstructionValue } from '../lib/utils/formatters';
 import { registry } from '../lib/registry';
 import '../registry'; // Ensure registrations are loaded
+import { ErrorBoundary } from './ErrorBoundary';
 import { ProposalStatusProvider } from './instructions/summaries/proposalStatus';
 
-interface TransactionDecoderProps {
-  connection: Connection;
+interface StoredTransactionProps {
   multisigPda: PublicKey;
   transactionIndex: bigint;
   programId?: PublicKey;
+  message?: undefined;
+}
+
+/** A message that is not on chain yet. Pass the same object until it changes. */
+interface MessageProps {
+  message: VaultMessage;
+  multisigPda?: undefined;
+  transactionIndex?: undefined;
+  programId?: undefined;
+}
+
+type TransactionDecoderProps = (StoredTransactionProps | MessageProps) & {
+  connection: Connection;
   /** Proposal status (`Active`, `Executed`, …); summaries skip preflight once final. */
   proposalStatus?: string;
-}
+  /**
+   * Called with what this component shows now, or with null while it shows
+   * nothing yet. Pass the same function until something else should get it.
+   */
+  onShown?: (shown: DecodedTransaction | null) => void;
+};
+
+const BASE58_ADDRESS = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+
+/** A full address that wraps, with a button to copy it. Text that is no address shows in red. */
+const FullAddress: React.FC<{ address: string }> = ({ address }) => {
+  if (!BASE58_ADDRESS.test(address)) {
+    return <span className="break-all text-xs text-destructive">{address}</span>;
+  }
+  return (
+    <span className="inline-flex items-center gap-1">
+      <code className="break-all rounded bg-muted px-1.5 py-0.5 text-xs">{address}</code>
+      <button
+        onClick={() => {
+          navigator.clipboard.writeText(address);
+          toast.success('Address copied to clipboard');
+        }}
+        className="shrink-0 rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+        title="Copy address"
+      >
+        <Copy className="h-3 w-3" />
+      </button>
+    </span>
+  );
+};
 
 export const TransactionDecoder: React.FC<TransactionDecoderProps> = ({
   connection,
   multisigPda,
   transactionIndex,
   programId = multisig.PROGRAM_ID,
+  message,
   proposalStatus,
+  onShown,
 }) => {
   const [decodedTx, setDecodedTx] = useState<DecodedTransaction | null>(null);
   const [loading, setLoading] = useState(true);
@@ -30,37 +77,49 @@ export const TransactionDecoder: React.FC<TransactionDecoderProps> = ({
   const [expandedInstructions, setExpandedInstructions] = useState<Set<number>>(new Set());
 
   useEffect(() => {
+    // A slow result for an earlier transaction must not show under the current number
+    let isCurrent = true;
+
     const decodeTransaction = async () => {
       setLoading(true);
       setError(null);
+      setDecodedTx(null);
 
       try {
         const decoder = getDecoderInstance(connection);
-        const decoded = await decoder.decodeVaultTransaction(
-          multisigPda,
-          transactionIndex,
-          programId
-        );
+        const decoded = message
+          ? await decoder.decodeVaultTransactionMessage(message)
+          : await decoder.decodeVaultTransaction(multisigPda, transactionIndex, programId);
+        if (!isCurrent) return;
 
         if (decoded.error) {
           setError(decoded.error);
         } else {
           setDecodedTx(decoded);
           // Auto-expand if there's only one instruction
-          if (decoded.instructions.length === 1) {
-            setExpandedInstructions(new Set([0]));
-          }
+          setExpandedInstructions(new Set(decoded.instructions.length === 1 ? [0] : []));
         }
       } catch (err) {
         console.error('Failed to decode transaction:', err);
+        if (!isCurrent) return;
         setError(err instanceof Error ? err.message : 'Failed to decode transaction');
       } finally {
-        setLoading(false);
+        if (isCurrent) setLoading(false);
       }
     };
 
     decodeTransaction();
-  }, [connection, multisigPda, transactionIndex, programId]);
+    return () => {
+      isCurrent = false;
+    };
+  }, [connection, multisigPda, transactionIndex, programId, message]);
+
+  useEffect(() => {
+    if (!onShown) return;
+    if (loading) onShown(null);
+    else onShown(error ? { instructions: [], signers: [], error } : decodedTx);
+    return () => onShown(null);
+  }, [onShown, loading, error, decodedTx]);
 
   const toggleInstruction = (index: number) => {
     const newExpanded = new Set(expandedInstructions);
@@ -76,6 +135,9 @@ export const TransactionDecoder: React.FC<TransactionDecoderProps> = ({
     instruction: DecodedInstruction,
     priorInstructions: DecodedInstruction[]
   ): React.ReactNode | null => {
+    // A summary would compare or look up an address that is not one
+    if (instruction.accounts.some((account) => account.isUnresolved)) return null;
+
     // Look up the summary component in the registry
     const SummaryComponent = registry.getInstructionSummary(
       instruction.programId,
@@ -84,13 +146,24 @@ export const TransactionDecoder: React.FC<TransactionDecoderProps> = ({
 
     if (SummaryComponent) {
       return (
-        <ProposalStatusProvider status={proposalStatus}>
-          <SummaryComponent
-            instruction={instruction}
-            connection={connection}
-            priorInstructions={priorInstructions}
-          />
-        </ProposalStatusProvider>
+        <ErrorBoundary
+          fallback={
+            <p className="text-sm text-destructive">
+              The summary of this instruction could not be shown. Open the instruction to check its
+              accounts and arguments.
+            </p>
+          }
+        >
+          <ProposalStatusProvider
+            status={instruction.batchTransaction?.isExecuted ? 'Executed' : proposalStatus}
+          >
+            <SummaryComponent
+              instruction={instruction}
+              connection={connection}
+              priorInstructions={priorInstructions}
+            />
+          </ProposalStatusProvider>
+        </ErrorBoundary>
       );
     }
 
@@ -99,10 +172,14 @@ export const TransactionDecoder: React.FC<TransactionDecoderProps> = ({
 
   const renderInstruction = (instruction: DecodedInstruction, index: number) => {
     const isExpanded = expandedInstructions.has(index);
-    const instructionSummary = getInstructionSummary(
-      instruction,
-      decodedTx?.instructions.slice(0, index) ?? []
+    const { batchTransaction } = instruction;
+    // Executed transactions of a batch already changed the state on chain
+    const priorInstructions = (decodedTx?.instructions.slice(0, index) ?? []).filter(
+      (prior) =>
+        !prior.batchTransaction?.isExecuted ||
+        prior.batchTransaction.number === batchTransaction?.number
     );
+    const instructionSummary = getInstructionSummary(instruction, priorInstructions);
 
     return (
       <div key={index} className="mb-4 rounded-lg border border-border bg-muted/50 p-3 sm:p-4">
@@ -111,15 +188,28 @@ export const TransactionDecoder: React.FC<TransactionDecoderProps> = ({
           onClick={() => toggleInstruction(index)}
         >
           <div className="flex-1">
-            <div className="mb-2 flex items-center gap-2">
+            <div className="mb-2 flex flex-wrap items-center gap-2">
               <span className="text-sm font-semibold text-muted-foreground">
                 Instruction #{index + 1}
               </span>
+              {batchTransaction && (
+                <span className="rounded bg-muted px-2 py-0.5 text-xs font-medium text-foreground">
+                  Batch transaction {batchTransaction.number} of {batchTransaction.size}
+                  {batchTransaction.isExecuted && ' (executed)'}
+                </span>
+              )}
               <span className="text-sm text-primary">{instruction.programName}</span>
             </div>
             <h3 className="text-lg font-semibold text-foreground">
               {instruction.instructionTitle || instruction.instructionName}
             </h3>
+            {instruction.warnings && instruction.warnings.length > 0 && (
+              <ul className="mt-3 space-y-1 rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive">
+                {instruction.warnings.map((warning) => (
+                  <li key={warning}>{warning}</li>
+                ))}
+              </ul>
+            )}
             {instructionSummary && (
               <div className="mt-3 rounded-lg border border-blue-500/20 bg-blue-500/10 p-3">
                 {instructionSummary}
@@ -136,12 +226,7 @@ export const TransactionDecoder: React.FC<TransactionDecoderProps> = ({
             {/* Program ID */}
             <div>
               <h4 className="mb-1 text-sm font-semibold text-muted-foreground">Program ID</h4>
-              <code className="block rounded bg-muted px-2 py-1 text-xs">
-                <span className="inline sm:hidden">
-                  {instruction.programId.slice(0, 8)}...{instruction.programId.slice(-8)}
-                </span>
-                <span className="hidden break-all sm:inline">{instruction.programId}</span>
-              </code>
+              <FullAddress address={instruction.programId} />
             </div>
 
             {/* Arguments */}
@@ -183,15 +268,8 @@ export const TransactionDecoder: React.FC<TransactionDecoderProps> = ({
                           <td className="px-1 py-2 font-medium sm:px-2">
                             {account.name || `Account ${idx + 1}`}
                           </td>
-                          <td className="px-1 py-2 sm:px-2">
-                            <code className="rounded bg-muted px-1 py-0.5 text-xs">
-                              <span className="inline sm:hidden">
-                                {account.pubkey.slice(0, 6)}...{account.pubkey.slice(-4)}
-                              </span>
-                              <span className="hidden sm:inline">
-                                {account.pubkey.slice(0, 8)}...{account.pubkey.slice(-8)}
-                              </span>
-                            </code>
+                          <td className="min-w-[10rem] px-1 py-2 sm:px-2">
+                            <FullAddress address={account.pubkey} />
                           </td>
                           <td className="px-1 py-2 text-center sm:px-2">
                             {account.isSigner ? (
@@ -218,14 +296,11 @@ export const TransactionDecoder: React.FC<TransactionDecoderProps> = ({
             {/* Raw Data */}
             {instruction.rawData && (
               <div>
-                <h4 className="mb-1 text-sm font-semibold text-muted-foreground">Raw Data</h4>
-                <code className="block overflow-x-auto rounded bg-muted px-2 py-1 text-xs">
-                  <span className="inline sm:hidden">
-                    {instruction.rawData.length > 50
-                      ? `${instruction.rawData.slice(0, 50)}...`
-                      : instruction.rawData}
-                  </span>
-                  <span className="hidden break-all sm:inline">{instruction.rawData}</span>
+                <h4 className="mb-1 text-sm font-semibold text-muted-foreground">
+                  Raw Data ({instruction.rawData.length / 2} bytes)
+                </h4>
+                <code className="block break-all rounded bg-muted px-2 py-1 text-xs">
+                  {instruction.rawData}
                 </code>
               </div>
             )}
@@ -283,7 +358,7 @@ export const TransactionDecoder: React.FC<TransactionDecoderProps> = ({
     <div className="p-4">
       <div className="mb-6">
         <h2 className="mb-4 text-xl font-bold text-foreground">
-          Transaction #{transactionIndex.toString()} Details
+          {message ? 'Transaction to propose' : `Transaction #${transactionIndex} Details`}
         </h2>
         <p className="mb-2 text-sm text-muted-foreground">
           Decoded instructions and transaction information
@@ -297,12 +372,7 @@ export const TransactionDecoder: React.FC<TransactionDecoderProps> = ({
           {decodedTx.feePayer && (
             <div className="flex flex-col gap-1 sm:flex-row sm:items-center">
               <span className="font-medium text-muted-foreground">Fee Payer:</span>
-              <code className="rounded bg-muted px-2 py-1 text-xs sm:ml-2">
-                <span className="inline sm:hidden">
-                  {decodedTx.feePayer.slice(0, 8)}...{decodedTx.feePayer.slice(-8)}
-                </span>
-                <span className="hidden sm:inline">{decodedTx.feePayer}</span>
-              </code>
+              <FullAddress address={decodedTx.feePayer} />
             </div>
           )}
           {decodedTx.signers.length > 0 && (
@@ -340,12 +410,7 @@ export const TransactionDecoder: React.FC<TransactionDecoderProps> = ({
               {decodedTx.signers.map((signer, idx) => (
                 <div key={idx} className="flex items-center gap-2">
                   <span className="text-xs text-muted-foreground">#{idx + 1}</span>
-                  <code className="rounded bg-muted px-2 py-1 text-xs">
-                    <span className="inline sm:hidden">
-                      {signer.slice(0, 8)}...{signer.slice(-8)}
-                    </span>
-                    <span className="hidden sm:inline">{signer}</span>
-                  </code>
+                  <FullAddress address={signer} />
                 </div>
               ))}
             </div>

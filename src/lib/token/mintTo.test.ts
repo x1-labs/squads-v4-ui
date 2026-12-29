@@ -127,6 +127,15 @@ describe('mintToPreflight', () => {
     );
   });
 
+  test('a destination an earlier instruction creates is not missing', () => {
+    assert.deepEqual(errors(mintToPreflight(TOKEN_2022, ix, mintState, null, true)), []);
+    // It can't be created over something that is already there.
+    assert.deepEqual(
+      errors(mintToPreflight(TOKEN_2022, ix, mintState, 'not-a-token-account', true)),
+      ['InvalidAccountData']
+    );
+  });
+
   test('MintTo skips the decimals check', () => {
     const plain = { ...ix, decimals: null };
     const r = mintToPreflight(TOKEN_2022, plain, { ...mintState, decimals: 6 }, destState);

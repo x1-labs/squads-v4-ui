@@ -51,6 +51,13 @@ const config = {
                     foreground: "hsl(var(--card-foreground))",
                 },
             },
+            // `--destructive` is a button background. In dark mode it is too dark for text.
+            textColor: {
+                destructive: {
+                    DEFAULT: "hsl(var(--destructive-text))",
+                    foreground: "hsl(var(--destructive-foreground))",
+                },
+            },
             borderRadius: {
                 lg: "var(--radius)",
                 md: "calc(var(--radius) - 2px)",

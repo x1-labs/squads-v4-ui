@@ -27,7 +27,13 @@ import {
   willFail,
   type TreasuryFacts,
 } from './preflight.ts';
-import { SYSTEM_PROGRAM_ID, netTransferTo, priorGrants } from './priorEffects.ts';
+import {
+  SYSTEM_PROGRAM_ID,
+  grantAbsence,
+  netTransferTo,
+  priorGrants,
+  treasuryAbsence,
+} from './priorEffects.ts';
 import { detectIdlFormat, isAnchorCompatible } from '../idls/idlFormats.ts';
 import type { DecodedInstruction } from '../transaction/simpleDecoder.ts';
 
@@ -291,6 +297,38 @@ describe('vesting preflight', () => {
     checkGrantUntouched(result, null);
     assert.equal(willFail(result), false);
     assert.equal(result.unverified.length, 3);
+  });
+
+  test('a missing account is a rejection, unless the proposal creates it earlier', () => {
+    const programId = VESTING_PROGRAM_IDS.mainnetMonthly;
+    const grant = Keypair.generate().publicKey.toBase58();
+    const ix = (instructionName: string, accounts: { name: string; pubkey: string }[] = []) =>
+      ({ programId, instructionName, args: {}, accounts }) as unknown as DecodedInstruction;
+    const createsGrant = ix('CreateGrant', [{ name: 'grant', pubkey: grant }]);
+
+    assert.equal(treasuryAbsence(undefined, [], programId), undefined);
+    assert.equal(treasuryAbsence(null, [], programId), 'missing');
+    assert.equal(treasuryAbsence(null, [ix('InitializeTreasury')], programId), 'created earlier');
+    assert.equal(grantAbsence(undefined, [createsGrant], programId, grant), undefined);
+    assert.equal(grantAbsence(null, undefined, programId, grant), 'missing');
+    assert.equal(grantAbsence(null, [createsGrant], programId, grant), 'created earlier');
+    assert.equal(grantAbsence(null, [createsGrant], programId, admin), 'missing');
+
+    const missing = emptyPreflight();
+    checkAdminGuards(missing, null, admin, true, 'missing');
+    checkGrantUntouched(missing, null, 'missing');
+    assert.deepEqual(
+      missing.rejections.map((r) => r.code),
+      [ANCHOR_ERRORS.AccountNotInitialized, ANCHOR_ERRORS.AccountNotInitialized]
+    );
+    assert.equal(missing.unverified.length, 0);
+
+    const later = emptyPreflight();
+    checkAdminGuards(later, null, admin, true, 'created earlier');
+    checkGrantUntouched(later, null, 'created earlier');
+    assert.equal(willFail(later), false);
+    assert.equal(later.unverified.length, 2);
+    assert.doesNotMatch(later.unverified.join(), /could not be read/);
   });
 
   test('checks vault coverage', () => {

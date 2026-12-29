@@ -2,6 +2,7 @@ import { PublicKey } from '@solana/web3.js';
 import type { AccountInfo } from '@solana/web3.js';
 import { TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID, unpackMint } from '@solana/spl-token';
 import * as multisig from '@sqds/multisig';
+import { isPublickey } from './isPublickey';
 
 /** The program uses the default pubkey as the mint of a native-token (XNT/SOL) limit. */
 export const NATIVE_MINT_KEY = PublicKey.default;
@@ -84,6 +85,11 @@ export function parseTokenAmount(
     return { error: 'The amount is too large.' };
   }
   return { amount };
+}
+
+/** Exact base units with comma separators in every locale, so a comma never reads as a decimal point. */
+export function formatBaseUnits(amount: bigint): string {
+  return amount.toLocaleString('en-US');
 }
 
 /** A u64 or i64 as the SDK returns it (number or BN), or as a bigint or string. */
@@ -259,13 +265,10 @@ export function parseAddressList(text: string): { keys: PublicKey[] } | { error:
   const parts = text.split(/[\s,]+/).filter(Boolean);
   const keys = new Map<string, PublicKey>();
   for (const part of parts) {
-    let key: PublicKey;
-    try {
-      key = new PublicKey(part);
-    } catch {
+    if (!isPublickey(part)) {
       return { error: `Invalid address: ${part}` };
     }
-    keys.set(key.toBase58(), key);
+    keys.set(part, new PublicKey(part));
   }
   return { keys: [...keys.values()] };
 }

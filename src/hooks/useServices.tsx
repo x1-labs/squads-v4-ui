@@ -1,39 +1,42 @@
 import * as multisig from '@sqds/multisig';
-import { useSuspenseQuery } from '@tanstack/react-query';
+import { queryOptions, useQuery, useSuspenseQuery } from '@tanstack/react-query';
 import { Connection, PublicKey } from '@solana/web3.js';
 import { useMultisigData } from './useMultisigData';
-import { useMultisigAddress } from './useMultisigAddress';
 import { TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from '@solana/spl-token';
 import { getDecoderInstance } from '@/lib/transaction/decoderInstance';
 import { extractTransactionTags } from '@/lib/instructions/extractor';
 import { TransactionTag } from '@/lib/instructions/types';
+import { lookUpSquad, type SquadLookup } from '@/lib/squadLookup';
+import { loadSquadsTransaction } from '@/lib/squadsAccounts';
 
-// load multisig
-export const useMultisig = () => {
-  const { connection } = useMultisigData();
-  const { multisigAddress } = useMultisigAddress();
+// The program and the RPC decide what an address holds, so they are in the key.
+const useSquadQueryOptions = () => {
+  const { connection, rpcUrl, programId, multisigAddress } = useMultisigData();
 
-  return useSuspenseQuery({
-    queryKey: ['multisig', multisigAddress],
-    queryFn: async () => {
-      if (!multisigAddress) return null;
-      try {
-        const multisigPubkey = new PublicKey(multisigAddress);
-        // First check if the account exists
-        const accountInfo = await connection.getAccountInfo(multisigPubkey);
-        if (!accountInfo) {
-          console.log('No account found at address:', multisigAddress);
-          return null;
-        }
-        // @ts-ignore
-        return multisig.accounts.Multisig.fromAccountAddress(connection, multisigPubkey);
-      } catch (error) {
-        console.error('Error fetching multisig:', error);
-        return null;
-      }
-    },
+  return queryOptions({
+    queryKey: ['multisig', multisigAddress, programId.toBase58(), rpcUrl],
+    queryFn: async () =>
+      multisigAddress
+        ? lookUpSquad(connection, new PublicKey(multisigAddress), programId)
+        : null,
   });
 };
+
+const toMultisig = (lookup: SquadLookup | null) =>
+  lookup?.status === 'found' ? lookup.account : null;
+
+/**
+ * The squad on screen, or null when no squad is chosen or its address holds no
+ * squad. Throws to the error boundary when the RPC read fails.
+ */
+export const useMultisig = () =>
+  useSuspenseQuery({ ...useSquadQueryOptions(), select: toMultisig });
+
+/**
+ * The same read without suspending or throwing, for components that must tell
+ * a failed read from an address that is not a squad.
+ */
+export const useSquadLookup = () => useQuery(useSquadQueryOptions());
 
 export const useBalance = () => {
   const { connection, multisigVault } = useMultisigData();
@@ -100,14 +103,10 @@ async function fetchTransactionDataFast(
       () => null
     ),
 
-    // Determine transaction type (try vault first, then config)
-    multisig.accounts.VaultTransaction.fromAccountAddress(connection as any, transactionPda[0])
-      .then(() => 'vault' as const)
-      .catch(() =>
-        multisig.accounts.ConfigTransaction.fromAccountAddress(connection as any, transactionPda[0])
-          .then(() => 'config' as const)
-          .catch(() => 'unknown' as const)
-      ),
+    // Determine transaction type
+    loadSquadsTransaction(connection, transactionPda[0], programId)
+      .then((tx) => (tx?.kind === 'vault' || tx?.kind === 'config' ? tx.kind : 'unknown'))
+      .catch(() => 'unknown' as const),
   ]);
 
   // Extract tags efficiently - only decode if vault transaction
@@ -123,71 +122,6 @@ async function fetchTransactionDataFast(
     } catch (error) {
       console.debug('Failed to extract tags for transaction', index, error);
     }
-  }
-
-  return { transactionPda, proposal, index, transactionType, tags };
-}
-
-// Original function kept for compatibility
-async function fetchTransactionData(
-  connection: Connection,
-  multisigPda: PublicKey,
-  index: bigint,
-  programId: PublicKey
-) {
-  const transactionPda = multisig.getTransactionPda({
-    multisigPda,
-    index,
-    programId,
-  });
-  const proposalPda = multisig.getProposalPda({
-    multisigPda,
-    transactionIndex: index,
-    programId,
-  });
-
-  let proposal;
-  try {
-    // @ts-ignore
-    proposal = await multisig.accounts.Proposal.fromAccountAddress(connection, proposalPda[0]);
-  } catch (error) {
-    proposal = null;
-  }
-
-  // Detect transaction type
-  let transactionType: 'vault' | 'config' | 'unknown' = 'unknown';
-  try {
-    // Try to fetch as VaultTransaction first
-    await multisig.accounts.VaultTransaction.fromAccountAddress(
-      connection as any,
-      transactionPda[0]
-    );
-    transactionType = 'vault';
-  } catch {
-    // Try as ConfigTransaction
-    try {
-      await multisig.accounts.ConfigTransaction.fromAccountAddress(
-        connection as any,
-        transactionPda[0]
-      );
-      transactionType = 'config';
-    } catch {
-      // Leave as unknown
-    }
-  }
-
-  // Extract tags by decoding the transaction
-  let tags: TransactionTag[] = [];
-  try {
-    const decoder = getDecoderInstance(connection);
-    const decoded = await decoder.decodeVaultTransaction(multisigPda, index, programId);
-
-    if (!decoded.error && decoded.instructions.length > 0) {
-      const extractedTags = extractTransactionTags(decoded);
-      tags = extractedTags.tags;
-    }
-  } catch (error) {
-    console.debug('Failed to extract tags for transaction', index, error);
   }
 
   return { transactionPda, proposal, index, transactionType, tags };

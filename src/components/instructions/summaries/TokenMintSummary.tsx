@@ -5,22 +5,29 @@ import { formatTokenAmount } from '@/lib/utils/formatters';
 import { AddressWithButtons } from '@/components/AddressWithButtons';
 import { getTokenMetadata, TokenMetadata } from '@/lib/token/tokenMetadata';
 import {
-  DestinationState,
   MintState,
   mintToPreflight,
   priorMintedAmount,
   readMintTo,
   supplyIncreasePercent,
 } from '@/lib/token/mintTo';
+import {
+  TokenAccountRead,
+  checkDestination,
+  isCreatedEarlier,
+  readMint,
+  readTokenAccount,
+} from '@/lib/token/tokenDestination';
 import { isFinalProposalStatus } from '@/lib/preflight';
 import { useProposalStatus } from './proposalStatus';
+import { TokenDestination } from './TokenDestination';
 import { useProgramAccount } from './useProgramAccount';
 import { DetailBlock, Field, PreflightBlock, usePreflightHeadline } from './vesting/shared';
 
 interface MintAccounts {
   /** `undefined` when the read failed, `null` when the account is missing. */
   mint: MintState | null | undefined;
-  destination: DestinationState | null | undefined;
+  destination: TokenAccountRead | undefined;
 }
 
 async function loadMintAccounts(
@@ -29,32 +36,13 @@ async function loadMintAccounts(
   destination: string
 ): Promise<MintAccounts> {
   try {
-    const {
-      value: [mintInfo, destInfo],
-    } = await connection.getMultipleParsedAccounts(
+    const [mintInfo, destInfo] = await connection.getMultipleAccountsInfo(
       [new PublicKey(mint), new PublicKey(destination)],
-      { commitment: 'confirmed' }
+      'confirmed'
     );
-    const mintParsed = mintInfo && 'parsed' in mintInfo.data ? mintInfo.data.parsed : null;
-    const destParsed = destInfo && 'parsed' in destInfo.data ? destInfo.data.parsed : null;
     return {
-      mint:
-        mintInfo && mintParsed?.type === 'mint'
-          ? {
-              owner: mintInfo.owner.toBase58(),
-              decimals: mintParsed.info.decimals,
-              supply: BigInt(mintParsed.info.supply),
-              mintAuthority: mintParsed.info.mintAuthority ?? null,
-            }
-          : null,
-      destination:
-        destParsed?.type === 'account'
-          ? {
-              mint: destParsed.info.mint,
-              owner: destParsed.info.owner,
-              frozen: destParsed.info.state === 'frozen',
-            }
-          : null,
+      mint: readMint(mint, mintInfo),
+      destination: readTokenAccount(destination, destInfo),
     };
   } catch (error) {
     console.warn('Failed to load mint accounts:', error);
@@ -87,7 +75,13 @@ export const TokenMintSummary: React.FC<InstructionSummaryProps> = ({
 
   const mint = accounts?.mint;
   const destination = accounts?.destination;
-  const preflight = mintToPreflight(instruction.programId, ix, mint, destination);
+  const preflight = mintToPreflight(
+    instruction.programId,
+    ix,
+    mint,
+    destination,
+    isCreatedEarlier(ix.destination, priorInstructions)
+  );
 
   // On-chain decimals win; the checked instruction's own value is the fallback
   // while the mint loads (and is what the program verifies against).
@@ -100,7 +94,6 @@ export const TokenMintSummary: React.FC<InstructionSummaryProps> = ({
         ? `${ix.amount.toLocaleString()} base units`
         : formatTokenAmount(ix.amount, decimals, symbol);
 
-  const recipient = destination?.owner;
   const headline = usePreflightHeadline(preflight, loading, {
     subtitle: [
       metadata?.name && metadata.name !== symbol ? metadata.name : null,
@@ -169,13 +162,18 @@ export const TokenMintSummary: React.FC<InstructionSummaryProps> = ({
         {supplyField}
       </DetailBlock>
 
-      {recipient ? (
-        <>
-          <AddressWithButtons address={recipient} label="Recipient" />
-          {ix.destination && <AddressWithButtons address={ix.destination} label="Token account" />}
-        </>
-      ) : (
-        ix.destination && <AddressWithButtons address={ix.destination} label="To token account" />
+      {ix.destination && (
+        <TokenDestination
+          address={ix.destination}
+          loading={loading}
+          check={checkDestination({
+            address: ix.destination,
+            tokenProgram: instruction.programId,
+            account: destination,
+            priorInstructions,
+            isFinal: executed,
+          })}
+        />
       )}
       {ix.mint && <AddressWithButtons address={ix.mint} label="Token mint" />}
       {ix.authority && <AddressWithButtons address={ix.authority} label="Mint authority" />}

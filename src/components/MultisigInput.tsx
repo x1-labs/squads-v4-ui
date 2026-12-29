@@ -2,17 +2,19 @@ import { useState } from 'react';
 import { Input } from './ui/input';
 import { Button } from './ui/button';
 import { useMultisigAddress } from '@/hooks/useMultisigAddress';
+import { isPublickey } from '@/lib/isPublickey';
 
 const MultisigInput = ({ onUpdate }: { onUpdate: () => void }) => {
   const { multisigAddress, setMultisigAddress } = useMultisigAddress();
   const [multisig, setMultisig] = useState(multisigAddress || '');
+  const isValid = isPublickey(multisig);
 
   const onSubmit = async () => {
-    if (multisig.trim().length > 0) {
+    if (isValid) {
       await setMultisigAddress.mutateAsync(multisig); // Save using React Query
       onUpdate(); // Trigger any additional UI updates
     } else {
-      console.error('Multisig address cannot be empty.');
+      console.error('Multisig address is not valid.');
     }
   };
 
@@ -29,7 +31,10 @@ const MultisigInput = ({ onUpdate }: { onUpdate: () => void }) => {
         value={multisig}
         onChange={(e) => setMultisig(e.target.value.trim())}
       />
-      <Button onClick={onSubmit} className="mt-4">
+      {!isValid && multisig.length > 0 && (
+        <p className="mt-2 text-xs text-red-500">Please enter a valid address.</p>
+      )}
+      <Button onClick={onSubmit} disabled={!isValid} className="mt-4">
         Set Multisig
       </Button>
     </div>

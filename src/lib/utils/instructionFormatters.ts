@@ -31,6 +31,8 @@ export function formatInstructionTitle(instructionName: string): string {
     collectfees: 'Collect Fees',
     claimrewards: 'Claim Rewards',
     liquidunstake: 'Liquid Unstake',
+    depositsol: 'Deposit Sol',
+    depositsolwithslippage: 'Deposit Sol With Slippage',
     exactoutroute: 'Exact Out Route',
     createmultisig: 'Create Multisig',
     createproposal: 'Create Proposal',

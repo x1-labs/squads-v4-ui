@@ -1,7 +1,7 @@
 import React from 'react';
 import { InstructionSummaryProps } from '@/lib/instructions/types';
 import { AddressWithButtons } from '@/components/AddressWithButtons';
-import { formatCounterparty, formatTokenUnits, toNumber } from '@/lib/warpBridge/values';
+import { formatCounterparty, formatTokenUnits, toBigInt } from '@/lib/warpBridge/values';
 import { BridgeTokenTarget, DetailBlock, Field, SummaryShell, accountByName } from './shared';
 import { useBridgeToken } from './hooks';
 
@@ -12,7 +12,7 @@ export const BridgeOutSummary: React.FC<InstructionSummaryProps> = ({
 }) => {
   const { localMint, symbol, decimals, registry } = useBridgeToken(instruction, connection);
   const sender = accountByName(instruction, 'sender', 3);
-  const seq = toNumber(instruction.args?.seq);
+  const seq = toBigInt(instruction.args?.seq);
 
   return (
     <SummaryShell
@@ -58,7 +58,7 @@ export const BridgeInV2Summary: React.FC<InstructionSummaryProps> = ({
   const { localMint, symbol, decimals, registry } = useBridgeToken(instruction, connection);
   const sender = formatCounterparty(instruction.args?.sender);
   const recipient = accountByName(instruction, 'recipient', 6);
-  const sourceSeq = toNumber(instruction.args?.source_seq);
+  const sourceSeq = toBigInt(instruction.args?.source_seq);
 
   return (
     <SummaryShell
@@ -96,7 +96,7 @@ export const BridgeClaimSummary: React.FC<InstructionSummaryProps> = ({
 }) => {
   const { localMint, symbol, decimals } = useBridgeToken(instruction, connection);
   const claimer = accountByName(instruction, 'claimer', 3);
-  const sourceSeq = toNumber(instruction.args?.source_seq);
+  const sourceSeq = toBigInt(instruction.args?.source_seq);
 
   return (
     <SummaryShell

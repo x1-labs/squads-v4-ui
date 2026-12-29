@@ -26,6 +26,7 @@ import { toastSteps } from '@/lib/transaction/toastSteps';
 import { proposedMessage, withProposal } from '@/lib/transaction/proposalInstructions';
 import { useProposePermissions } from '@/hooks/useProposePermissions';
 import { DisabledReason } from '@/components/DisabledReason';
+import { isPublickey } from '@/lib/isPublickey';
 
 interface ChangeAuthorityDialogProps {
   validator: ValidatorInfo;
@@ -54,13 +55,11 @@ export function ChangeAuthorityDialog({ validator }: ChangeAuthorityDialogProps)
       return;
     }
 
-    let newAuthorityPubkey: PublicKey;
-    try {
-      newAuthorityPubkey = new PublicKey(newAuthority);
-    } catch {
+    if (!isPublickey(newAuthority)) {
       toast.error('Invalid authority address');
       return;
     }
+    const newAuthorityPubkey = new PublicKey(newAuthority);
 
     setLoading(true);
     try {

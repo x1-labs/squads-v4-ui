@@ -1,6 +1,7 @@
 import { useSquadConfig } from '@/hooks/useSquadConfig';
-import { useMultisigAddress } from '@/hooks/useMultisigAddress';
 import { useMultisigData } from '@/hooks/useMultisigData';
+import { useSquadLookup } from '@/hooks/useServices';
+import { pathForSquad } from '@/lib/squadPath';
 import { SavedSquad } from '../types/squad';
 import { Button } from './ui/button';
 import {
@@ -16,31 +17,19 @@ import { VaultSelector } from './VaultSelector';
 import { toast } from 'sonner';
 
 export const SquadSwitcher = () => {
-  const { squads, selectedSquad, removeSquad, selectSquad } = useSquadConfig();
-  const { setMultisigAddress } = useMultisigAddress();
-  const { multisigVault } = useMultisigData();
+  const { squads, removeSquad, selectSquad } = useSquadConfig();
+  const { multisigAddress, multisigVault } = useMultisigData();
+  const { data: lookup } = useSquadLookup();
   const navigate = useNavigate();
   const location = useLocation();
 
+  // The squad on screen. A link can open one that is not saved.
+  const currentSquad = squads.find((squad: SavedSquad) => squad.address === multisigAddress);
+  const isSquad = lookup?.status === 'found';
+
   const handleSelectSquad = (address: string) => {
     selectSquad.mutate(address);
-    setMultisigAddress.mutate(address);
-    
-    // Get the current path segments
-    const pathSegments = location.pathname.split('/').filter(Boolean);
-    
-    // If we're on a page with a multisig address, replace it
-    if (pathSegments.length > 0 && pathSegments[0].length > 20) { // Likely a multisig address
-      // Replace the first segment (multisig address) with the new one
-      pathSegments[0] = address;
-      navigate(`/${pathSegments.join('/')}`);
-    } else if (pathSegments.length > 0) {
-      // We're on a page like /settings or /create, just go to the squad home
-      navigate(`/${address}`);
-    } else {
-      // We're on the root page
-      navigate(`/${address}`);
-    }
+    navigate(pathForSquad(location.pathname, address));
   };
 
   const handleRemoveSquad = (address: string, e: React.MouseEvent) => {
@@ -51,19 +40,18 @@ export const SquadSwitcher = () => {
   };
 
   const handleNewSquad = () => {
-    setMultisigAddress.mutate(null);
     selectSquad.mutate(null);
     navigate('/');
   };
 
   // Display label or address
   const getDisplayText = () => {
-    if (!selectedSquad) return 'Select Squad';
+    if (!multisigAddress) return 'Select Squad';
     // If squad has a custom name, show it, otherwise show truncated address
-    if (selectedSquad.name && !selectedSquad.name.startsWith('Squad ')) {
-      return selectedSquad.name;
+    if (currentSquad?.name && !currentSquad.name.startsWith('Squad ')) {
+      return currentSquad.name;
     }
-    return `${selectedSquad.address.slice(0, 6)}...${selectedSquad.address.slice(-6)}`;
+    return `${multisigAddress.slice(0, 6)}...${multisigAddress.slice(-6)}`;
   };
 
   const handleCopyVaultAddress = () => {
@@ -78,13 +66,13 @@ export const SquadSwitcher = () => {
       <div className="space-y-2">
         <label className="flex items-center gap-2 px-3 text-xs font-medium text-muted-foreground">
           <Users className="h-3.5 w-3.5" />
-          Multisig Account
+          Multisig Account{multisigAddress && !currentSquad && ' (not saved)'}
         </label>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button variant="outline" className="w-full justify-between bg-background/50 hover:bg-accent">
               <span
-                className={`truncate ${!selectedSquad || selectedSquad.name?.startsWith('Squad ') ? 'font-mono text-sm' : ''}`}
+                className={`truncate ${!currentSquad || currentSquad.name?.startsWith('Squad ') ? 'font-mono text-sm' : ''}`}
               >
                 {getDisplayText()}
               </span>
@@ -101,7 +89,7 @@ export const SquadSwitcher = () => {
                 className="group flex items-center justify-between"
               >
                 <div className="flex min-w-0 flex-1 items-center">
-                  {selectedSquad?.address === squad.address && (
+                  {multisigAddress === squad.address && (
                     <Check className="mr-2 h-4 w-4 shrink-0" />
                   )}
                   <div className="min-w-0 flex-1">
@@ -139,8 +127,8 @@ export const SquadSwitcher = () => {
       </DropdownMenuContent>
     </DropdownMenu>
       </div>
-      {selectedSquad && <VaultSelector />}
-      {selectedSquad && multisigVault && (
+      {isSquad && <VaultSelector />}
+      {isSquad && multisigVault && (
         <div className="space-y-2">
           <label className="flex items-center gap-2 px-3 text-xs font-medium text-muted-foreground">
             <Copy className="h-3.5 w-3.5" />

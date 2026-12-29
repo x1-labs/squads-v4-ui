@@ -18,15 +18,16 @@ export const NoSquadSelected = () => {
   const [isValidating, setIsValidating] = useState(false);
   const { selectSquad } = useSquadConfig();
   const { setMultisigAddress } = useMultisigAddress();
-  const { connection } = useMultisigData();
+  const { connection, programId } = useMultisigData();
 
   const handleEnterSquad = async () => {
+    const address = squadAddress.trim();
     setError('');
     setIsValidating(true);
 
     try {
       // Validate that the address is actually a squad
-      const validation = await validateSquadAddress(connection, squadAddress);
+      const validation = await validateSquadAddress(connection, address, programId);
 
       if (!validation.isValid) {
         setError(validation.error || 'Invalid address');
@@ -34,9 +35,9 @@ export const NoSquadSelected = () => {
       }
 
       // Select the squad and navigate to its URL
-      selectSquad.mutate(squadAddress);
-      setMultisigAddress.mutate(squadAddress);
-      navigate(`/${squadAddress}`);
+      selectSquad.mutate(address);
+      setMultisigAddress.mutate(address);
+      navigate(`/${address}`);
     } finally {
       setIsValidating(false);
     }

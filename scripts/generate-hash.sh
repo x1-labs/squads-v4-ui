@@ -1,7 +1,6 @@
 #!/bin/bash
 
-set -e  # Exit on error
-set -o pipefail  # Catch errors in pipes
+set -euo pipefail
 
 # Define the directory to hash
 DIST_DIR="dist"
@@ -12,8 +11,8 @@ if [ ! -d "$DIST_DIR" ]; then
     yarn build
 fi
 
-# Compute hash based on contents of the dist folder
+# Compute hash based on the names and contents of the files in the dist folder
 echo "🔍 Computing hash for '$DIST_DIR'..."
-COMPUTED_HASH=$(cd "$DIST_DIR" && find . -type f -print0 | sort -z | xargs -0 cat | sha256sum | awk '{ print $1 }')
+COMPUTED_HASH=$("$(dirname "$0")/hash-dir.sh" "$DIST_DIR")
 
 echo "✅ Computed Hash: $COMPUTED_HASH"

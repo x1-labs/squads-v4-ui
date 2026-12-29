@@ -25,6 +25,7 @@ export const ValidatorDisplay: React.FC<ValidatorDisplayProps> = ({
             <img
               src={metadata.avatarUrl}
               alt={metadata.name || 'Validator'}
+              referrerPolicy="no-referrer"
               className="h-5 w-5 rounded-full"
               onError={(e) => {
                 (e.target as HTMLImageElement).style.display = 'none';

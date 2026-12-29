@@ -1,17 +1,22 @@
 import React from 'react';
 import { PublicKey } from '@solana/web3.js';
 import { InstructionSummaryProps } from '@/lib/instructions/types';
+import { isFinalProposalStatus } from '@/lib/preflight';
 import { AddressWithButtons } from '@/components/AddressWithButtons';
-import { formatCounterparty, formatTokenUnits, toNumber } from '@/lib/warpBridge/values';
+import { formatCounterparty, formatTokenUnits, toBigInt, toNumber } from '@/lib/warpBridge/values';
 import {
   DetailBlock,
   Field,
   GuardianList,
+  ReadNotice,
   SummaryShell,
   ValueChange,
   accountByName,
   diffGuardians,
+  useCautiousTone,
+  useMatchNote,
 } from './shared';
+import { useProposalStatus } from '../proposalStatus';
 import { useBridgeToken, useGuardianSet } from './hooks';
 
 function readPubkeyList(value: unknown): string[] {
@@ -44,7 +49,7 @@ export const BridgeSetGuardiansV2Summary: React.FC<InstructionSummaryProps> = ({
   instruction,
   connection,
 }) => {
-  const { guardianSet } = useGuardianSet(instruction, connection);
+  const { guardianSet, loading } = useGuardianSet(instruction, connection);
 
   const next = readPubkeyList(instruction.args?.guardians);
   const threshold = toNumber(instruction.args?.threshold);
@@ -65,20 +70,18 @@ export const BridgeSetGuardiansV2Summary: React.FC<InstructionSummaryProps> = ({
     current.threshold !== threshold;
   const membershipChanged = Boolean(delta && (delta.added.length || delta.removed.length));
 
-  const subtitle = !current
-    ? `Sets a ${threshold ?? '?'}-of-${next.length} guardian set`
-    : !membershipChanged && !thresholdChanged
-      ? 'No change — same guardians and threshold as the current set'
+  const same = Boolean(current) && threshold !== null && !membershipChanged && !thresholdChanged;
+  const matchNote = useMatchNote(same, 'set these guardians and this threshold');
+
+  const subtitle =
+    !current || same
+      ? (matchNote ?? `Sets a ${threshold ?? '?'}-of-${next.length} guardian set`)
       : `${delta!.added.length} added, ${delta!.removed.length} removed — ${threshold ?? '?'}-of-${next.length}`;
 
   return (
-    <SummaryShell
-      icon="🛡️"
-      title="Set Guardians"
-      subtitle={subtitle}
-      tone={membershipChanged || thresholdChanged ? 'amber' : 'blue'}
-    >
+    <SummaryShell icon="🛡️" title="Set Guardians" subtitle={subtitle} tone="amber">
       <DetailBlock>
+        <ReadNotice what="current guardian set" value={guardianSet} loading={loading} />
         <Field
           label="Threshold"
           hint="Guardian signatures required to authorize an incoming transfer"
@@ -93,6 +96,10 @@ export const BridgeSetGuardiansV2Summary: React.FC<InstructionSummaryProps> = ({
             )
           }
         />
+        <div className="text-xs text-muted-foreground">
+          Even with the same guardians, signatures and cancellation proofs that are posted but not
+          used yet become invalid and must be posted again. This also turns legacy bridge-in off.
+        </div>
       </DetailBlock>
 
       {delta && delta.added.length > 0 && (
@@ -144,7 +151,11 @@ export const BridgeInitializeGuardianSetV2Summary: React.FC<InstructionSummaryPr
   instruction,
   connection,
 }) => {
-  const { guardianSet } = useGuardianSet(instruction, connection);
+  const { guardianSet, loading } = useGuardianSet(instruction, connection);
+  const isFinal = isFinalProposalStatus(useProposalStatus());
+  const alreadyExists = Boolean(guardianSet) && !isFinal;
+  // No account is the expected state here, so only an unread one is a warning.
+  const tone = useCautiousTone('purple', guardianSet === null ? true : guardianSet, loading);
   const account = accountByName(instruction, 'guardian_set', 1);
   const admin = accountByName(instruction, 'admin', 2);
 
@@ -153,13 +164,16 @@ export const BridgeInitializeGuardianSetV2Summary: React.FC<InstructionSummaryPr
       icon="🛡️"
       title="Initialize Guardian Set"
       subtitle={
-        guardianSet
+        alreadyExists
           ? 'The guardian set already exists — re-initializing will fail'
           : 'Creates the staged-consensus guardian set, seeded from the legacy guardians on the config'
       }
-      tone={guardianSet ? 'amber' : 'purple'}
+      tone={alreadyExists ? 'amber' : tone}
     >
       <DetailBlock>
+        {guardianSet !== null && (
+          <ReadNotice what="guardian set account" value={guardianSet} loading={loading} />
+        )}
         {guardianSet && (
           <Field
             label="Existing set"
@@ -183,7 +197,7 @@ export const BridgePostSignaturesSummary: React.FC<InstructionSummaryProps> = ({
 }) => {
   const { localMint, symbol, decimals } = useBridgeToken(instruction, connection);
   const sender = formatCounterparty(instruction.args?.sender);
-  const sourceSeq = toNumber(instruction.args?.source_seq);
+  const sourceSeq = toBigInt(instruction.args?.source_seq);
   const payer = accountByName(instruction, 'payer', 4);
 
   return (
@@ -219,7 +233,7 @@ export const BridgeCloseSignatureSetSummary: React.FC<InstructionSummaryProps> =
   connection,
 }) => {
   const { symbol, decimals } = useBridgeToken(instruction, connection);
-  const sourceSeq = toNumber(instruction.args?.source_seq);
+  const sourceSeq = toBigInt(instruction.args?.source_seq);
   const refundRecipient = accountByName(instruction, 'refund_recipient', 3);
 
   return (

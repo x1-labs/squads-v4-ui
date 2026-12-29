@@ -7,6 +7,10 @@ export const NATIVE_MINT_ADDRESS = '11111111111111111111111111111111';
 /** Number of decimals in the native token. It is 9 on X1 and on Solana. */
 const NATIVE_DECIMALS = 9;
 
+/** The action stores base units only, and the decoder does not read the mint. */
+export const SPL_AMOUNT_NOTE =
+  'Raw base units, not token units. The mint decimals were not read. Look them up before you approve.';
+
 /** Names of the SDK `Period` enum values, by index. */
 const PERIOD_NAMES = ['One time', 'Day', 'Week', 'Month'];
 
@@ -63,6 +67,10 @@ function unexpectedFields(type: string, action: unknown) {
     rawData: toDisplayValue(action),
   };
 }
+
+/** Whether `decodeConfigAction` could only return the raw data of an action, or nothing. */
+export const isUnreadAction = (decoded: { type: string; rawData?: unknown }): boolean =>
+  decoded.type === 'Unknown' || 'rawData' in decoded;
 
 /**
  * Decode one `ConfigAction` from a `ConfigTransaction` account for display.
@@ -163,11 +171,11 @@ export function decodeConfigAction(action: any, nativeSymbol?: NativeSymbol): an
         type: 'Add Spending Limit',
         vaultIndex: action.vaultIndex,
         mint: isNative ? `${NATIVE_MINT_ADDRESS} (native ${nativeSymbol ?? 'token'})` : mint,
-        // The decoder does not fetch the mint, so an SPL amount stays in base units.
         ...(isNative
           ? { amount: `${formatUnits(amount, NATIVE_DECIMALS)} ${nativeSymbol ?? ''}`.trim() }
           : {}),
         amountBaseUnits: amount.toString(),
+        ...(isNative ? {} : { amountNote: SPL_AMOUNT_NOTE }),
         period,
         members,
         destinations: destinations.length === 0 ? 'Any address' : destinations,

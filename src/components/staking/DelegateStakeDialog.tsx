@@ -11,12 +11,7 @@ import { Input } from '@/components/ui/input';
 import { useState } from 'react';
 import * as multisig from '@sqds/multisig';
 import { useWallet } from '@solana/wallet-adapter-react';
-import {
-  LAMPORTS_PER_SOL,
-  PublicKey,
-  TransactionMessage,
-  TransactionInstruction,
-} from '@solana/web3.js';
+import { PublicKey, TransactionMessage, TransactionInstruction } from '@solana/web3.js';
 import { useWalletModal } from '@solana/wallet-adapter-react-ui';
 import { toast } from 'sonner';
 import { isPublickey } from '@/lib/isPublickey';
@@ -36,6 +31,7 @@ import {
   getMinimumStakeAmount,
   validateVoteAccount,
 } from '@/lib/staking/validatorStakeUtils';
+import { toLamports } from '@/lib/staking/withdrawCheck';
 
 type DelegateStakeDialogProps = {
   vaultIndex?: number;
@@ -84,7 +80,8 @@ export function DelegateStakeDialog({ vaultIndex = 0 }: DelegateStakeDialogProps
 
     // Use timestamp as unique seed for the stake account
     const seed = Date.now().toString().substring(0, 32);
-    const lamports = parsedAmount * LAMPORTS_PER_SOL;
+    const lamports = toLamports(amount);
+    if (lamports === null) throw 'Invalid amount';
 
     // Create stake account with seed (no additional signature needed)
     const { instructions: createAccountInstructions, stakeAccount } =

@@ -20,6 +20,8 @@ import { Routes, Route, BrowserRouter } from 'react-router-dom';
 
 import './styles/global.css'; // ✅ Load Tailwind styles
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { NavigationBoundary, PageBoundary } from './components/RouteBoundaries';
+import { SquadGate } from './components/SquadGate';
 import { AutoAddEnvSquads } from './components/AutoAddEnvSquads';
 import { BatchTransactionsProvider } from './hooks/useBatchTransactions';
 import { BatchApprovalsProvider } from './hooks/useBatchApprovals';
@@ -43,31 +45,37 @@ const App = () => {
           <BatchCancelsProvider>
           <BrowserRouter>
             <div className="flex h-screen min-w-full flex-col bg-background dark:bg-background md:flex-row">
-              <Suspense fallback={null}>
-                <AutoAddEnvSquads />
-              </Suspense>
-              <Suspense>
-                <TabNav />
-              </Suspense>
+              <ErrorBoundary fallback={<></>}>
+                <Suspense fallback={null}>
+                  <AutoAddEnvSquads />
+                </Suspense>
+              </ErrorBoundary>
+              <NavigationBoundary>
+                <Suspense>
+                  <TabNav />
+                </Suspense>
+              </NavigationBoundary>
               <div className="mt-16 space-y-2 p-3 pb-24 pt-4 md:ml-auto md:mt-1 md:w-9/12 md:space-y-4 md:p-8 md:pt-6">
-                <ErrorBoundary>
+                <PageBoundary>
                   <Suspense fallback={<p>Loading...</p>}>
-                    <Routes>
-                      <Route index path="/" element={<HomePage />} />
-                      <Route path="/config" element={<ConfigPage />} />
-                      <Route path="/create" element={<CreatePage />} />
-                      <Route path="/settings" element={<SettingsPage />} />
-                      <Route path="/:multisigAddress" element={<HomePage />} />
-                      <Route path="/:multisigAddress/config" element={<ConfigPage />} />
-                      <Route path="/:multisigAddress/stake" element={<StakePage />} />
-                      <Route path="/:multisigAddress/transactions" element={<TransactionsPage />} />
-                      <Route path="/:multisigAddress/transactions/:transactionPda" element={<TransactionDetailsPage />} />
-                      <Route path="/:multisigAddress/programs" element={<ProgramsPage />} />
-                      <Route path="/:multisigAddress/validators" element={<ValidatorsPage />} />
-                      <Route path="*" element={<p>404 - Not Found</p>} /> {/* Catch-all route */}
-                    </Routes>
+                    <SquadGate>
+                      <Routes>
+                        <Route index path="/" element={<HomePage />} />
+                        <Route path="/config" element={<ConfigPage />} />
+                        <Route path="/create" element={<CreatePage />} />
+                        <Route path="/settings" element={<SettingsPage />} />
+                        <Route path="/:multisigAddress" element={<HomePage />} />
+                        <Route path="/:multisigAddress/config" element={<ConfigPage />} />
+                        <Route path="/:multisigAddress/stake" element={<StakePage />} />
+                        <Route path="/:multisigAddress/transactions" element={<TransactionsPage />} />
+                        <Route path="/:multisigAddress/transactions/:transactionPda" element={<TransactionDetailsPage />} />
+                        <Route path="/:multisigAddress/programs" element={<ProgramsPage />} />
+                        <Route path="/:multisigAddress/validators" element={<ValidatorsPage />} />
+                        <Route path="*" element={<p>404 - Not Found</p>} /> {/* Catch-all route */}
+                      </Routes>
+                    </SquadGate>
                   </Suspense>
-                </ErrorBoundary>
+                </PageBoundary>
               </div>
 
               <Toaster

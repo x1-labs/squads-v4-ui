@@ -260,6 +260,8 @@ function ActionButtons({
 
     if (added) {
       navigate(`/${multisigPda}/transactions`);
+    } else {
+      toast.error('Batch is full');
     }
   };
 

@@ -1,91 +1,26 @@
-import { useMutation, useQueryClient, useSuspenseQuery } from '@tanstack/react-query';
+import { useMemo } from 'react';
+import { useMutation } from '@tanstack/react-query';
+import { useLocation } from 'react-router-dom';
 import { useSquadConfig } from './useSquadConfig';
-import { useEffect } from 'react';
-import { useParams, useLocation } from 'react-router-dom';
-import { getEnvSquadLabel } from '@/lib/envSquads';
+import { squadFromPath } from '@/lib/squadPath';
 
-const MULTISIG_STORAGE_KEY = 'x-multisig-v4';
-
-const getMultisigAddress = () => {
-  if (typeof window !== 'undefined') {
-    return localStorage.getItem(MULTISIG_STORAGE_KEY) || null;
-  }
-  return null;
-};
-
+/**
+ * The squad that is on screen. The URL decides it, so that the navigation, the
+ * page and the buttons always mean the same squad. The saved selection counts
+ * only on pages that have no squad in their URL.
+ */
 export const useMultisigAddress = () => {
-  const queryClient = useQueryClient();
+  const { pathname } = useLocation();
   const { selectedAddress, addSquad } = useSquadConfig();
-  
-  // Safely get params - might be undefined if not in a route context
-  let urlMultisigAddress: string | undefined;
-  try {
-    const params = useParams<{ multisigAddress?: string }>();
-    urlMultisigAddress = params?.multisigAddress;
-  } catch {
-    // If useParams fails (not in router context), just use undefined
-    urlMultisigAddress = undefined;
-  }
 
-  const { data: multisigAddress } = useSuspenseQuery({
-    queryKey: [MULTISIG_STORAGE_KEY, selectedAddress, urlMultisigAddress],
-    queryFn: async () => {
-      // First check if we have a multisig address from URL
-      if (urlMultisigAddress) {
-        return urlMultisigAddress;
-      }
-      
-      // Don't use saved address on these routes - they should always show empty state or their own content
-      if (typeof window !== 'undefined') {
-        const path = window.location.pathname;
-        if (path === '/' || path === '/create' || path === '/settings') {
-          return null;
-        }
-      }
-      
-      // Then check if we have a selected squad from config
-      if (selectedAddress) {
-        return selectedAddress;
-      }
-      // Otherwise fall back to the old storage key for backwards compatibility
-      const oldAddress = getMultisigAddress();
-      // If we have an old address but no squad config, migrate it
-      if (oldAddress && !selectedAddress) {
-        // Don't auto-migrate, let user explicitly add it
-        return null;
-      }
-      return oldAddress;
-    },
-  });
+  const urlSquad = useMemo(() => squadFromPath(pathname), [pathname]);
+  let multisigAddress: string | null = null;
+  if (urlSquad.kind === 'squad') multisigAddress = urlSquad.address;
+  if (urlSquad.kind === 'none') multisigAddress = selectedAddress;
 
-  // Sync URL or selected squad address with multisig address
-  useEffect(() => {
-    if (urlMultisigAddress) {
-      queryClient.setQueryData([MULTISIG_STORAGE_KEY, selectedAddress, urlMultisigAddress], urlMultisigAddress);
-    } else if (selectedAddress && selectedAddress !== multisigAddress) {
-      queryClient.setQueryData([MULTISIG_STORAGE_KEY, selectedAddress, urlMultisigAddress], selectedAddress);
-    }
-  }, [urlMultisigAddress, selectedAddress, multisigAddress, queryClient]);
-
+  // Saves the squad. Call it only when the user asks for that.
   const setMultisigAddress = useMutation({
-    mutationFn: async (newAddress: string | null) => {
-      if (newAddress) {
-        localStorage.setItem(MULTISIG_STORAGE_KEY, newAddress);
-        // Optionally add to saved squads if not already there
-        // Use environment label if available
-        const envLabel = getEnvSquadLabel(newAddress);
-        addSquad.mutate({
-          address: newAddress,
-          name: envLabel || `Squad ${newAddress.slice(0, 4)}...${newAddress.slice(-4)}`,
-        });
-      } else {
-        localStorage.removeItem(MULTISIG_STORAGE_KEY); // Remove if null
-      }
-      return newAddress;
-    },
-    onSuccess: (newAddress) => {
-      queryClient.setQueryData([MULTISIG_STORAGE_KEY], newAddress);
-    },
+    mutationFn: (newAddress: string) => addSquad.mutateAsync({ address: newAddress, name: '' }),
   });
 
   return { multisigAddress, setMultisigAddress };

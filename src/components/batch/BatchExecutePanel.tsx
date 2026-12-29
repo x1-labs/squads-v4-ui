@@ -10,6 +10,9 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useAccess } from '@/hooks/useAccess';
 import { toast } from 'sonner';
 import { submitBatchExecutes } from '@/lib/transaction/batchExecutes';
+import { planBatchExecutes } from '@/lib/transaction/batchPlan';
+import { PublicKey } from '@solana/web3.js';
+import { LeftOutReason, leftOutById, leftOutMessage } from './leftOut';
 import {
   X,
   Trash2,
@@ -25,12 +28,11 @@ type ProgressStep = 'preparing' | 'signing' | 'sending' | 'confirming' | 'done' 
 
 interface Progress {
   currentStep: ProgressStep;
-  message?: string;
   error?: string;
 }
 
 export function BatchExecutePanel() {
-  const { items, removeItem, clearAll, itemCount } = useBatchExecutes();
+  const { items, removeItem, removeItems, clearAll, itemCount } = useBatchExecutes();
   const { connection, programId, multisigAddress } = useMultisigData();
   const wallet = useWallet();
   const walletModal = useWalletModal();
@@ -38,8 +40,9 @@ export function BatchExecutePanel() {
   const isMember = useAccess();
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [progress, setProgress] = useState<Progress | null>(null);
+  const [leftOutReasons, setLeftOutReasons] = useState<Record<string, string>>({});
 
-  if (itemCount === 0) {
+  if (!multisigAddress || itemCount === 0) {
     return null;
   }
 
@@ -54,7 +57,7 @@ export function BatchExecutePanel() {
       return;
     }
 
-    if (!multisigAddress || !programId) {
+    if (!programId) {
       toast.error('No multisig selected');
       return;
     }
@@ -63,18 +66,33 @@ export function BatchExecutePanel() {
     setProgress({ currentStep: 'preparing' });
 
     try {
-      await submitBatchExecutes(
-        items.map((item) => ({ transactionIndex: item.transactionIndex })),
+      // Proposals can change while they wait in the queue, so look again. What
+      // must not run stays queued, with the reason, before the wallet asks.
+      const { ready, leftOut } = await planBatchExecutes(items, {
         connection,
-        multisigAddress,
+        multisigPda: new PublicKey(multisigAddress),
         programId,
-        wallet,
-        (msg) => setProgress({ currentStep: 'sending', message: msg })
-      );
+        member: wallet.publicKey,
+      });
+      setLeftOutReasons(leftOutById(leftOut));
+      if (leftOut.length > 0) toast.warning(leftOutMessage(leftOut.length));
 
-      setProgress({ currentStep: 'done' });
-      toast.success(`Executed ${itemCount} transactions`);
-      clearAll();
+      if (ready.length > 0) {
+        await submitBatchExecutes(
+          ready.map(({ item, execute }) => ({ transactionIndex: item.transactionIndex, execute })),
+          connection,
+          multisigAddress,
+          programId,
+          wallet,
+          (step) => setProgress({ currentStep: step })
+        );
+
+        setProgress({ currentStep: 'done' });
+        toast.success(
+          `Executed ${ready.length} ${ready.length === 1 ? 'transaction' : 'transactions'}`
+        );
+        removeItems(ready.map(({ item }) => item.id));
+      }
 
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['transactions'] }),
@@ -102,7 +120,7 @@ export function BatchExecutePanel() {
       case 'signing':
         return 'Please approve in your wallet...';
       case 'sending':
-        return progress.message || 'Sending transaction...';
+        return 'Sending transaction...';
       case 'confirming':
         return 'Confirming...';
       case 'done':
@@ -140,7 +158,8 @@ export function BatchExecutePanel() {
           </Button>
         </div>
         <CardDescription>
-          Execute multiple approved transactions in a single transaction.
+          Execute multiple approved transactions of this squad in a single transaction:{' '}
+          <span className="break-all font-mono">{multisigAddress}</span>
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-3">
@@ -150,6 +169,7 @@ export function BatchExecutePanel() {
             <BatchExecuteItemRow
               key={item.id}
               item={item}
+              leftOutReason={leftOutReasons[item.id]}
               onRemove={() => removeItem(item.id)}
               disabled={isSubmitting}
             />
@@ -198,10 +218,12 @@ export function BatchExecutePanel() {
 
 function BatchExecuteItemRow({
   item,
+  leftOutReason,
   onRemove,
   disabled,
 }: {
   item: BatchExecuteItem;
+  leftOutReason?: string;
   onRemove: () => void;
   disabled: boolean;
 }) {
@@ -214,6 +236,7 @@ function BatchExecuteItemRow({
         <div className="min-w-0">
           <p className="truncate text-sm font-medium">#{item.transactionIndex}</p>
           <p className="truncate text-xs text-muted-foreground">{item.label}</p>
+          <LeftOutReason reason={leftOutReason} />
         </div>
       </div>
       <Button

@@ -8,7 +8,7 @@ import {
 } from '@/components/ui/dialog';
 import * as bs58 from 'bs58';
 import { Button } from './ui/button';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import * as multisig from '@sqds/multisig';
 import { useWallet } from '@solana/wallet-adapter-react';
 import { Message, PublicKey, TransactionInstruction } from '@solana/web3.js';
@@ -16,6 +16,9 @@ import { Input } from './ui/input';
 import { toast } from 'sonner';
 import { simulateEncodedTransaction } from '@/lib/transaction/simulateEncodedTransaction';
 import { importTransaction } from '@/lib/transaction/importTransaction';
+import { decodeAndDeserialize } from '@/lib/transaction/decodeAndDeserialize';
+import { importProblem, reviewImport, storedMessage } from '@/lib/transaction/importReview';
+import type { BalanceChange } from '@/lib/transaction/importReview';
 import { useMultisigData } from '@/hooks/useMultisigData';
 import invariant from 'invariant';
 import { useQueryClient } from '@tanstack/react-query';
@@ -23,6 +26,9 @@ import { VaultSelector } from './VaultSelector';
 import { useMultisig } from '@/hooks/useServices';
 import { useProposePermissions } from '@/hooks/useProposePermissions';
 import { proposedMessage } from '@/lib/transaction/proposalInstructions';
+import { TransactionDecoder } from './TransactionDecoder';
+import { OtherSignersAlert, SimulatedChanges, WrongVaultAlert } from './ImportReviewPanel';
+import { Checkbox } from './ui/checkbox';
 
 const CreateTransaction = () => {
   const wallet = useWallet();
@@ -40,6 +46,43 @@ const CreateTransaction = () => {
     multisigConfig?.configAuthority &&
     multisigConfig.configAuthority.toBase58() !== '11111111111111111111111111111111';
 
+  const walletAddress = wallet.publicKey?.toBase58();
+  const vaultAddress =
+    multisigAddress &&
+    multisig
+      .getVaultPda({ index: vaultIndex, multisigPda: new PublicKey(multisigAddress), programId })[0]
+      .toBase58();
+
+  const review = useMemo(() => {
+    if (!tx || !vaultAddress) return null;
+    try {
+      const vault = new PublicKey(vaultAddress);
+      const { message } = decodeAndDeserialize(tx);
+      const signers = reviewImport(
+        message,
+        vault,
+        walletAddress ? new PublicKey(walletAddress) : null
+      );
+      return { ...signers, problem: importProblem(signers), stored: storedMessage(message, vault) };
+    } catch (error) {
+      return { error: error instanceof Error ? error.message : String(error) };
+    }
+  }, [tx, vaultAddress, walletAddress]);
+
+  // Each choice and result counts only for the message, vault and wallet it was made for
+  const reviewKey = [tx, vaultAddress, walletAddress].join('|');
+  const [signersAcceptedFor, setSignersAcceptedFor] = useState<string | null>(null);
+  const [approveFor, setApproveFor] = useState<string | null>(null);
+  const [simulated, setSimulated] = useState<{ key: string; changes: BalanceChange[] } | null>(
+    null
+  );
+  const approve = canVote && approveFor === reviewKey;
+  const readable = review && !('error' in review) ? review : null;
+  const canImport =
+    !!readable &&
+    !readable.problem &&
+    (readable.otherSigners.length === 0 || signersAcceptedFor === reviewKey);
+
   const getSampleMessage = async () => {
     invariant(programId, 'Program ID not found');
     invariant(multisigAddress, 'Multisig address not found. Please create a multisig first.');
@@ -56,7 +99,7 @@ const CreateTransaction = () => {
         new TransactionInstruction({
           keys: [
             {
-              pubkey: wallet.publicKey,
+              pubkey: vaultAddress,
               isSigner: true,
               isWritable: true,
             },
@@ -82,7 +125,7 @@ const CreateTransaction = () => {
       >
         Import Transaction
       </DialogTrigger>
-      <DialogContent>
+      <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto">
         <DialogHeader>
           <DialogTitle>Import Transaction</DialogTitle>
           <DialogDescription>
@@ -124,12 +167,51 @@ const CreateTransaction = () => {
         <Input
           placeholder="Paste base58 encoded transaction..."
           type="text"
-          defaultValue={tx}
+          value={tx}
           onChange={(e) => setTx(e.target.value.trim())}
         />
+        {review && 'error' in review && (
+          <p className="break-words text-sm text-destructive">{review.error}</p>
+        )}
+        {readable?.problem && vaultAddress && (
+          <WrongVaultAlert problem={readable.problem} payer={readable.payer} vault={vaultAddress} />
+        )}
+        {readable && !readable.problem && (
+          <>
+            {readable.otherSigners.length > 0 && (
+              <OtherSignersAlert
+                signers={readable.otherSigners}
+                accepted={signersAcceptedFor === reviewKey}
+                onAcceptedChange={(accepted) => setSignersAcceptedFor(accepted ? reviewKey : null)}
+              />
+            )}
+            <div className="min-w-0 rounded-lg border border-border">
+              <TransactionDecoder connection={connection} message={readable.stored} />
+            </div>
+            {simulated?.key === reviewKey && vaultAddress && (
+              <SimulatedChanges
+                changes={simulated.changes}
+                vault={vaultAddress}
+                wallet={walletAddress}
+              />
+            )}
+            {canVote && (
+              <label className="flex items-start gap-2 text-sm">
+                <Checkbox
+                  className="mt-0.5"
+                  checked={approve}
+                  onCheckedChange={(checked) => setApproveFor(checked === true ? reviewKey : null)}
+                />
+                <span>Also approve this proposal with my vote</span>
+              </label>
+            )}
+          </>
+        )}
         {initiateReason && <p className="text-xs text-red-500">{initiateReason}</p>}
         <div className="flex items-center justify-end gap-2">
           <Button
+            variant="outline"
+            disabled={!readable}
             onClick={() => {
               toast('Note: Simulations may fail on alt-SVM', {
                 description: 'Please verify via an explorer before submitting.',
@@ -137,7 +219,10 @@ const CreateTransaction = () => {
               toast.promise(simulateEncodedTransaction(tx, connection, wallet), {
                 id: 'simulation',
                 loading: 'Building simulation...',
-                success: 'Simulation successful.',
+                success: (changes) => {
+                  setSimulated({ key: reviewKey, changes });
+                  return 'Simulation successful. See the changes in the dialog.';
+                },
                 error: (e) => {
                   return `${e}`;
                 },
@@ -148,7 +233,7 @@ const CreateTransaction = () => {
           </Button>
           {multisigAddress && (
             <Button
-              disabled={!canInitiate}
+              disabled={!canInitiate || !canImport}
               onClick={() =>
                 toast.promise(
                   importTransaction(
@@ -158,7 +243,7 @@ const CreateTransaction = () => {
                     programId.toBase58(),
                     vaultIndex,
                     wallet,
-                    canVote
+                    approve
                   ).then(() =>
                     Promise.all([
                       queryClient.invalidateQueries({ queryKey: ['transactions'] }),
@@ -170,7 +255,10 @@ const CreateTransaction = () => {
                     loading: 'Building transaction...',
                     success: () => {
                       setOpen(false);
-                      return proposedMessage('Transaction proposed.', canVote);
+                      setTx('');
+                      return approve
+                        ? 'Transaction proposed and approved with your vote.'
+                        : proposedMessage('Transaction proposed without your vote.', false);
                     },
                     error: (e) => `Failed to propose: ${e}`,
                   }

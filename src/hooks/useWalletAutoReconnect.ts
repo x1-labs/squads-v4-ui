@@ -1,7 +1,8 @@
 import { useEffect, useRef } from 'react';
 import { useWallet } from '@solana/wallet-adapter-react';
 import { WalletReadyState } from '@solana/wallet-adapter-base';
-import { LedgerWalletName, TorusWalletName } from '@solana/wallet-adapter-wallets';
+import { LedgerWalletName } from '@solana/wallet-adapter-ledger';
+import { TorusWalletName } from '@solana/wallet-adapter-torus';
 
 // Legacy adapters whose `autoConnect()` falls back to a full `connect()` — i.e.
 // it can pop an approval / hardware-device prompt. We must NOT silently re-fire

@@ -2,14 +2,24 @@ import ChangeUpgradeAuthorityInput from '@/components/ChangeUpgradeAuthorityInpu
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { PublicKey } from '@solana/web3.js';
+import { isPublickey } from '@/lib/isPublickey';
+import { checkedProgramDataAddress } from '@/lib/programData';
 import { useMultisig } from '@/hooks/useServices';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { Suspense, useState } from 'react';
-import { useProgram } from '../hooks/useProgram';
+import { SimplifiedProgramInfo, useProgram } from '../hooks/useProgram';
 import CreateProgramUpgradeInput from '../components/CreateProgramUpgradeInput';
 import ExtendProgramInput from '../components/ExtendProgramInput';
 import { useMultisigData } from '@/hooks/useMultisigData';
+
+const getProgramDataError = (programInfos: SimplifiedProgramInfo): string | null => {
+  try {
+    checkedProgramDataAddress(programInfos);
+    return null;
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+};
 
 const ProgramsPage = () => {
   const { multisigAddress } = useMultisigData();
@@ -22,6 +32,7 @@ const ProgramsPage = () => {
 
   // Only use the hook when we have a validated program ID
   const { data: programInfos } = useProgram(validatedProgramId);
+  const programDataError = programInfos ? getProgramDataError(programInfos) : null;
 
   // Check if we have a valid multisig
   if (!multisigAddress || !multisigConfig) {
@@ -52,14 +63,11 @@ const ProgramsPage = () => {
       return;
     }
 
-    // Try to validate as PublicKey
-    try {
-      new PublicKey(programIdInput);
-      // If we get here, it's a valid PublicKey format
-      setValidatedProgramId(programIdInput);
-    } catch (error) {
+    if (!isPublickey(programIdInput)) {
       setProgramIdError('Invalid Program ID format');
+      return;
     }
+    setValidatedProgramId(programIdInput);
   };
 
   // Clear program ID and related data
@@ -104,10 +112,17 @@ const ProgramsPage = () => {
                   )}
                 </div>
 
-                {validatedProgramId && programInfos && (
+                {programDataError && (
+                  <div className="mt-4 break-words rounded border border-red-500/50 bg-red-500/10 p-4 text-sm text-red-600 dark:text-red-400">
+                    {programDataError}
+                  </div>
+                )}
+
+                {validatedProgramId && programInfos && !programDataError && (
                   <div className="mt-4">
                     <h3 className="text-lg font-medium">Program Information</h3>
                     <pre className="mt-2 overflow-auto rounded bg-gray-100 p-4">
+                      <div>Program ID: {programInfos.programAddress}</div>
                       <div>Program Data Address: {programInfos.programDataAddress}</div>
                       <div>Program Authority: {programInfos.authority || 'Immutable'}</div>
                     </pre>
@@ -122,7 +137,7 @@ const ProgramsPage = () => {
               </div>
             </CardContent>
           </Card>
-          {multisigConfig && programInfos && (
+          {multisigConfig && programInfos && !programDataError && (
             <div className="mt-4 flex flex-col gap-4 pb-4 md:flex-row">
               <div className="flex-1">
                 <Card className="h-full">

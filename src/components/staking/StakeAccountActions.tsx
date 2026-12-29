@@ -14,7 +14,11 @@ import { RedelegateStakeDialog } from './RedelegateStakeDialog';
 import { SplitStakeDialog } from './SplitStakeDialog';
 import { MergeStakeDialog } from './MergeStakeDialog';
 import { BatchSplitDialog } from './BatchSplitDialog';
-import { StakeAccountInfo, getCompatibleMergeAccounts } from '@/lib/staking/validatorStakeUtils';
+import {
+  StakeAccountInfo,
+  canVaultWithdraw,
+  getCompatibleMergeAccounts,
+} from '@/lib/staking/validatorStakeUtils';
 import {
   getStakeAccountLabel,
   buildUnstakeBatchItem,
@@ -51,11 +55,19 @@ export function StakeAccountActions({
   const validatorAddresses = account.delegatedValidator ? [account.delegatedValidator] : [];
   const { data: validatorMetadata } = useValidatorsMetadata(validatorAddresses);
 
+  // Without the right to withdraw, the vault keeps only the staker's own actions:
+  // unstake and restake. A split would also pay rent into an account it can't empty.
+  const withdrawable = canVaultWithdraw(account);
   const canUndelegate = account.state === 'active' || account.state === 'activating';
-  const canWithdraw = account.state === 'inactive' || account.state === 'deactivating';
+  const canWithdraw =
+    withdrawable && (account.state === 'inactive' || account.state === 'deactivating');
   const canRedelegate = account.state === 'inactive';
-  const canSplit = account.balance > account.rentExemptReserve + 0.1;
+  const canSplit = withdrawable && account.balance > account.rentExemptReserve + 0.1;
   const canMerge = getCompatibleMergeAccounts(account, allStakeAccounts).length > 0;
+  // Accounts that the vault can't withdraw stay out of batches: another withdrawer
+  // can change or close the account at any time, which would fail the whole batch.
+  const canBatch =
+    withdrawable && (canUndelegate || account.state === 'inactive' || canSplit || canMerge);
 
   const label = getStakeAccountLabel(account, validatorMetadata);
 
@@ -85,7 +97,11 @@ export function StakeAccountActions({
     }
     const added = addItem(item);
     if (added) {
-      toast.success('Added withdraw & close to batch queue');
+      toast.success('Added withdraw & close to batch queue', {
+        description:
+          'Closing needs the exact balance. If anyone sends lamports to this account before the proposal executes, the whole batch can fail.',
+        duration: 10000,
+      });
     } else {
       toast.error('Not enough instruction space in batch');
     }
@@ -167,7 +183,7 @@ export function StakeAccountActions({
           </DropdownMenuItem>
 
           {/* Batch actions */}
-          {(canUndelegate || account.state === 'inactive' || canSplit || canMerge) && (
+          {canBatch && (
             <>
               <DropdownMenuSeparator />
               {canUndelegate && (

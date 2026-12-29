@@ -1,6 +1,7 @@
 import { Connection, PublicKey } from '@solana/web3.js';
 import vestingIdl from '../idls/vesting.json';
 import { createAnchorAccountFetcher } from '../idls/accountFetcher';
+import { explainNull, isInitializedAccount } from '../accountState';
 import { getTreasuryPda } from './pdas';
 
 export * from './pdas';
@@ -41,15 +42,16 @@ export interface VestingGrantAccount {
 
 const fetchVestingAccount = createAnchorAccountFetcher(vestingIdl, 'vesting');
 
-/** Current `Treasury` for the deployment an instruction targets. */
-export function fetchVestingTreasury(
+/** Current `Treasury` for the deployment an instruction targets; null when it does not exist. */
+export async function fetchVestingTreasury(
   connection: Connection,
   programId: string | PublicKey
-): Promise<VestingTreasuryAccount | null> {
-  return fetchVestingAccount<VestingTreasuryAccount>(
+): Promise<ReadResult<VestingTreasuryAccount | null>> {
+  const address = getTreasuryPda(programId);
+  return explainNull(
+    await fetchVestingAccount<VestingTreasuryAccount>(connection, 'Treasury', address),
     connection,
-    'Treasury',
-    getTreasuryPda(programId)
+    address
   );
 }
 
@@ -113,9 +115,9 @@ export function fetchRentExemption(
 }
 
 /**
- * Whether an account exists at all. Unlike the decoding fetcher, this tells a
- * missing account apart from a failed read, which matters for `init` checks.
- * Never rejects; failures are not cached.
+ * Whether an account exists, for `init` checks. An address that only received
+ * lamports does not count: `init` accepts it. Never rejects; failures are not
+ * cached.
  */
 export function fetchAccountExists(
   connection: Connection,
@@ -127,7 +129,7 @@ export function fetchAccountExists(
 
   const value: Promise<ReadResult<boolean>> = connection
     .getAccountInfo(typeof address === 'string' ? new PublicKey(address) : address)
-    .then((info) => ({ ok: true as const, value: info !== null }))
+    .then((info) => ({ ok: true as const, value: isInitializedAccount(info) }))
     .catch((error) => {
       console.warn('Failed to check vesting account existence:', error);
       existsCache.delete(key);
@@ -141,13 +143,14 @@ export function fetchAccountExists(
 export const GRANT_ACCOUNT_SIZE = 8 + 114;
 
 /** A `Grant` by address — instructions that act on a grant carry it as an account. */
-export function fetchVestingGrant(
+export async function fetchVestingGrant(
   connection: Connection,
   grant: string | PublicKey
-): Promise<VestingGrantAccount | null> {
-  return fetchVestingAccount<VestingGrantAccount>(
+): Promise<ReadResult<VestingGrantAccount | null>> {
+  const address = typeof grant === 'string' ? new PublicKey(grant) : grant;
+  return explainNull(
+    await fetchVestingAccount<VestingGrantAccount>(connection, 'Grant', address),
     connection,
-    'Grant',
-    typeof grant === 'string' ? new PublicKey(grant) : grant
+    address
   );
 }

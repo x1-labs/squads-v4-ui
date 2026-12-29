@@ -1,0 +1,7 @@
+# Packages and output from the host would replace the ones of the image, and the
+# build hash would then depend on the machine.
+node_modules
+dist
+.git
+# The image build reads .env only.
+.env.*

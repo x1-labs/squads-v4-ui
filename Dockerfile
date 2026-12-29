@@ -15,7 +15,8 @@ ENV SOURCE_DATE_EPOCH=315532800
 COPY package.json yarn.lock ./
 
 # Install dependencies in a reproducible way
-RUN yarn install --frozen-lockfile --non-interactive --check-files --ignore-scripts
+# (NODE_ENV=production alone would leave out webpack, which is a dev dependency)
+RUN yarn install --frozen-lockfile --non-interactive --check-files --ignore-scripts --production=false
 
 # Copy the full source code after dependencies are cached
 COPY . .
@@ -30,8 +31,7 @@ RUN find dist -exec touch -d @${SOURCE_DATE_EPOCH} {} + && \
 # Prepare final output structure
 RUN mkdir -p /squads-public-build/dist && \
     mv dist/* /squads-public-build/dist && \
-    cd /squads-public-build/dist && \
-    find . -type f -print0 | sort -z | xargs -0 cat | sha256sum | awk '{ print $1 }' > /squads-public-build/hash.txt
+    ./scripts/hash-dir.sh /squads-public-build/dist > /squads-public-build/hash.txt
 
 # Set proper permissions
 RUN chmod -R u+rwX,go+rX /squads-public-build/dist && \
@@ -55,6 +55,13 @@ server {
     server_name localhost;
     root /usr/share/nginx/html;
     index index.html;
+
+    # A location with its own add_header does not inherit these: repeat them there.
+    add_header X-Frame-Options "DENY" always;
+    add_header Content-Security-Policy "frame-ancestors 'none'; base-uri 'self'; object-src 'none'; form-action 'self'" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+
     location / {
         try_files \$uri /index.html;
     }

@@ -5,6 +5,7 @@ import invariant from 'invariant';
 
 export interface SimplifiedProgramInfo {
   programAddress: string;
+  /** As reported by the RPC. Use `checkedProgramDataAddress` to build instructions. */
   programDataAddress: string;
   authority: string;
 }

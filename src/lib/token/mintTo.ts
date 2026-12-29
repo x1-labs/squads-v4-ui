@@ -75,13 +75,15 @@ const U64_MAX = (BigInt(1) << BigInt(64)) - BigInt(1);
 /**
  * Guards the token program applies in `process_mint_to`, in the order it
  * applies them. `undefined` state means the account could not be read; `null`
- * means it does not exist (or is not a mint / token account).
+ * means it does not exist (or is not a mint). `destinationCreatedEarlier` is set
+ * when an earlier instruction in the same proposal creates the destination.
  */
 export function mintToPreflight(
   programId: string,
   ix: MintToInstruction,
   mint: MintState | null | undefined,
-  destination: DestinationState | null | undefined
+  destination: DestinationState | 'not-a-token-account' | null | undefined,
+  destinationCreatedEarlier = false
 ): PreflightResult {
   const result = emptyPreflight();
 
@@ -103,10 +105,17 @@ export function mintToPreflight(
     });
   }
   if (destination === null) {
+    if (!destinationCreatedEarlier) {
+      result.rejections.push({
+        error: 'UninitializedState',
+        code: 9,
+        reason: 'The destination token account does not exist yet',
+      });
+    }
+  } else if (destination === 'not-a-token-account') {
     result.rejections.push({
-      error: 'UninitializedState',
-      code: 9,
-      reason: 'The destination token account does not exist yet',
+      error: 'InvalidAccountData',
+      reason: 'The destination is not a token account',
     });
   } else {
     if (destination.frozen) {

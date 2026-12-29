@@ -15,22 +15,39 @@ import { Textarea } from '../ui/textarea';
 import { useWallet } from '@solana/wallet-adapter-react';
 import { useWalletModal } from '@solana/wallet-adapter-react-ui';
 import { LAMPORTS_PER_SOL, PublicKey, TransactionMessage } from '@solana/web3.js';
+import { createAssociatedTokenAccountIdempotentInstruction } from '@solana/spl-token';
 import * as multisig from '@sqds/multisig';
 import { toast } from 'sonner';
 import { useMultisigData } from '@/hooks/useMultisigData';
 import { useNativeSymbol } from '@/hooks/useNativeSymbol';
 import { useStakePools } from '@/hooks/useStakePools';
 import { useBalance, useMultisig } from '@/hooks/useServices';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { signSendAndConfirmV0 } from '@/lib/transaction/signSendAndConfirm';
 import { toastSteps } from '@/lib/transaction/toastSteps';
 import { proposedMessage, withProposal } from '@/lib/transaction/proposalInstructions';
-import { stakePoolInfo, getStakePoolAccount, StakePoolInstruction } from '@x1-labs/spl-stake-pool';
-import * as splToken from '@solana/spl-token';
 import { useProposePermissions } from '@/hooks/useProposePermissions';
 import { DisabledReason } from '@/components/DisabledReason';
 import { createMemoInstruction } from '@/lib/utils/memoInstruction';
 import { useStakePoolProgramId } from '@/hooks/useSettings';
+import { simulateVaultInstructions } from '@/lib/transaction/simulateVaultInstructions';
+import {
+  createDepositSolInstruction,
+  describeDepositSolSimulationError,
+  minimumPoolTokensOut,
+  quoteDepositSol,
+} from '@/lib/staking/depositSol';
+import { fetchDepositSolContext } from '@/lib/staking/depositSolContext';
+import { formatTokenAmount, parseTokenAmount } from '@/lib/staking/withdrawSolMath';
+
+const LAMPORT_DECIMALS = 9;
+
+/** Thousands separators and at most 4 decimals, for display only. */
+const displayAmount = (raw: bigint, decimals: number) =>
+  Number(formatTokenAmount(raw, decimals)).toLocaleString(undefined, {
+    maximumFractionDigits: 4,
+    minimumFractionDigits: 0,
+  });
 
 export function DepositXntDialog() {
   const [isOpen, setIsOpen] = useState(false);
@@ -55,66 +72,61 @@ export function DepositXntDialog() {
   const { canInitiate, canVote, initiateReason } = useProposePermissions();
   const { stakePoolProgramId } = useStakePoolProgramId();
 
-  const parsedAmount = parseFloat(amount);
-  const isAmountValid = !isNaN(parsedAmount) && parsedAmount > 0;
+  const lamports = parseTokenAmount(amount, LAMPORT_DECIMALS);
+  const isAmountValid = lamports !== null && lamports > 0n;
+  const exceedsBalance = isAmountValid && lamports > BigInt(solBalance ?? 0);
   const maxAmount = solBalance ? solBalance / LAMPORTS_PER_SOL : 0;
 
   const selectedPoolInfo = stakePools?.find((p) => p.address === selectedPool);
 
+  const vaultAddress = multisigAddress
+    ? multisig.getVaultPda({
+        index: vaultIndex,
+        multisigPda: new PublicKey(multisigAddress),
+        programId: multisigProgramId ? new PublicKey(multisigProgramId) : multisig.PROGRAM_ID,
+      })[0]
+    : null;
+
+  // The rate and the deposit fee are live pool state: re-read on open and while it stays open.
+  const { data: depositContext, error: depositContextError } = useQuery({
+    queryKey: ['stakePoolDepositContext', selectedPool, vaultAddress?.toBase58()],
+    queryFn: () => fetchDepositSolContext(connection, new PublicKey(selectedPool), vaultAddress!),
+    enabled: isOpen && !!selectedPool && !!vaultAddress,
+    staleTime: 0,
+    refetchInterval: 30000,
+  });
+
+  const quote =
+    depositContext && isAmountValid ? quoteDepositSol(depositContext.pool, lamports) : null;
+  const minimumOut = quote ? minimumPoolTokensOut(quote.poolTokens) : null;
+  const depositFee = depositContext?.pool.solDepositFee;
+  const depositFeePercent =
+    depositFee && depositFee.denominator > 0n
+      ? (Number(depositFee.numerator) / Number(depositFee.denominator)) * 100
+      : 0;
+
   const handleDeposit = async () => {
-    if (!wallet.publicKey || !multisigAddress || !selectedPoolInfo || !multisigInfo) {
+    if (
+      !wallet.publicKey ||
+      !multisigAddress ||
+      !vaultAddress ||
+      !selectedPoolInfo ||
+      !multisigInfo ||
+      !lamports ||
+      !minimumOut
+    ) {
       return;
     }
 
     setIsSubmitting(true);
     try {
-      const vaultAddress = multisig.getVaultPda({
-        index: vaultIndex,
-        multisigPda: new PublicKey(multisigAddress),
-        programId: multisigProgramId ? new PublicKey(multisigProgramId) : multisig.PROGRAM_ID,
-      })[0];
-
       const stakePoolAddress = new PublicKey(selectedPoolInfo.address);
-      const lamports = Math.floor(parsedAmount * LAMPORTS_PER_SOL);
 
-      const poolInfo = await stakePoolInfo(connection as any, stakePoolAddress);
-      if (!poolInfo) {
-        throw new Error('Failed to fetch stake pool info');
-      }
-
-      const stakePoolAccount = await getStakePoolAccount(connection as any, stakePoolAddress);
-      const stakePool = stakePoolAccount.account.data;
-
-      // Find or create the vault's token account for pool tokens
-      let destinationTokenAccount: PublicKey;
-      const tokenAccounts = await connection.getTokenAccountsByOwner(vaultAddress, {
-        mint: stakePool.poolMint,
-        programId: stakePool.tokenProgramId,
-      });
-
-      const depositInstructions = [];
-
-      if (tokenAccounts.value.length > 0) {
-        // Use the existing token account
-        destinationTokenAccount = tokenAccounts.value[0].pubkey;
-      } else {
-        // Create associated token account for the vault
-        destinationTokenAccount = await splToken.getAssociatedTokenAddress(
-          stakePool.poolMint,
-          vaultAddress,
-          true,
-          stakePool.tokenProgramId
-        );
-
-        depositInstructions.push(
-          splToken.createAssociatedTokenAccountInstruction(
-            wallet.publicKey,
-            destinationTokenAccount,
-            vaultAddress,
-            stakePool.poolMint,
-            stakePool.tokenProgramId
-          )
-        );
+      // Fresh accounts, but the minimum stays the one shown in the form, so a fee
+      // raised since then fails the simulation instead of being accepted unseen.
+      const ctx = await fetchDepositSolContext(connection, stakePoolAddress, vaultAddress);
+      if (ctx.destinationProblem) {
+        throw new Error(ctx.destinationProblem);
       }
 
       // Get the withdraw authority PDA
@@ -123,24 +135,57 @@ export function DepositXntDialog() {
         new PublicKey(stakePoolProgramId)
       );
 
-      // Create the deposit instruction for the native token
-      // For multisig vaults, the vault itself is the funding account
-      depositInstructions.push(
-        StakePoolInstruction.depositSol({
+      const depositInstructions = [
+        // Always included: it fails the whole deposit if the account exists but the
+        // vault no longer owns it when the proposal executes.
+        createAssociatedTokenAccountIdempotentInstruction(
+          vaultAddress,
+          ctx.destinationPoolAccount,
+          vaultAddress,
+          ctx.poolMint,
+          ctx.tokenProgramId
+        ),
+        // For multisig vaults, the vault itself is the funding account
+        createDepositSolInstruction({
           programId: new PublicKey(stakePoolProgramId),
           stakePool: stakePoolAddress,
-          reserveStake: stakePool.reserveStake,
+          reserveStake: ctx.reserveStake,
           fundingAccount: vaultAddress, // Vault is the source of funds
-          destinationPoolAccount: destinationTokenAccount,
-          managerFeeAccount: stakePool.managerFeeAccount,
-          referralPoolAccount: destinationTokenAccount, // No referrer
-          poolMint: stakePool.poolMint,
+          destinationPoolAccount: ctx.destinationPoolAccount,
+          managerFeeAccount: ctx.managerFeeAccount,
+          referralPoolAccount: ctx.destinationPoolAccount, // No referrer
+          poolMint: ctx.poolMint,
           lamports,
+          minimumPoolTokensOut: minimumOut,
           withdrawAuthority,
           depositAuthority: undefined,
-          tokenProgramId: stakePool.tokenProgramId,
-        })
+          tokenProgramId: ctx.tokenProgramId,
+        }),
+      ];
+
+      // Add memo instruction if provided
+      const memoInstruction = createMemoInstruction(memo, vaultAddress);
+      if (memoInstruction) {
+        depositInstructions.push(memoInstruction);
+      }
+
+      // Simulate against live state before proposing, so a deposit the pool would
+      // reject fails here instead of after the members have approved it.
+      // If the simulation can't run (RPC hiccup), warn and proceed.
+      const simulation = await simulateVaultInstructions(
+        connection,
+        wallet.publicKey,
+        depositInstructions
       );
+      if (!simulation.ok) {
+        if (simulation.simulated) {
+          throw new Error(describeDepositSolSimulationError(simulation));
+        }
+        console.warn(
+          'Pre-proposal simulation could not run; proceeding without it:',
+          simulation.error
+        );
+      }
 
       const blockhash = (await connection.getLatestBlockhash()).blockhash;
 
@@ -150,12 +195,6 @@ export function DepositXntDialog() {
         payerKey: vaultAddress,
         recentBlockhash: blockhash,
       });
-
-      // Add memo instruction if provided
-      const memoInstruction = createMemoInstruction(memo, vaultAddress);
-      if (memoInstruction) {
-        depositInstructions.push(memoInstruction);
-      }
 
       const transactionIndex = BigInt(Number(multisigInfo.transactionIndex) + 1);
 
@@ -202,7 +241,7 @@ export function DepositXntDialog() {
 
       toast.success(
         proposedMessage(
-          `Successfully proposed staking ${parsedAmount} ${nativeSymbol} to ${selectedPoolInfo.name}.`,
+          `Successfully proposed staking ${formatTokenAmount(lamports, LAMPORT_DECIMALS)} ${nativeSymbol} to ${selectedPoolInfo.name}.`,
           canVote
         ),
         {
@@ -219,6 +258,7 @@ export function DepositXntDialog() {
       await queryClient.invalidateQueries({ queryKey: ['transactions'] });
       await queryClient.invalidateQueries({ queryKey: ['multisig'] });
       await queryClient.invalidateQueries({ queryKey: ['stakePools'] });
+      await queryClient.invalidateQueries({ queryKey: ['stakePoolDepositContext'] });
     } catch (error) {
       console.error('Error creating stake transaction:', error);
       toast.error(`Failed to stake: ${error instanceof Error ? error.message : 'Unknown error'}`, {
@@ -309,8 +349,33 @@ export function DepositXntDialog() {
             {amount && !isAmountValid && (
               <p className="text-sm text-destructive">Please enter a valid amount</p>
             )}
-            {isAmountValid && parsedAmount > maxAmount && (
-              <p className="text-sm text-destructive">Insufficient balance</p>
+            {exceedsBalance && <p className="text-sm text-destructive">Insufficient balance</p>}
+            {depositContextError && (
+              <p className="text-sm text-destructive">
+                Could not load pool state: {(depositContextError as Error).message}
+              </p>
+            )}
+            {depositContext?.destinationProblem && (
+              <p className="text-sm text-destructive">{depositContext.destinationProblem}</p>
+            )}
+            {quote?.poolTokens === 0n && (
+              <p className="text-sm text-destructive">
+                The pool would give no pool tokens for this amount.
+              </p>
+            )}
+            {depositContext && quote && !!minimumOut && (
+              <div className="text-sm text-muted-foreground">
+                <p>
+                  The vault receives ≈ {displayAmount(quote.poolTokens, depositContext.decimals)}{' '}
+                  pool tokens after a{' '}
+                  {depositFeePercent.toLocaleString(undefined, { maximumFractionDigits: 4 })}%
+                  deposit fee.
+                </p>
+                <p>
+                  The deposit fails if the pool would give fewer than{' '}
+                  {displayAmount(minimumOut, depositContext.decimals)} when the proposal executes.
+                </p>
+              </div>
             )}
           </div>
 
@@ -329,7 +394,9 @@ export function DepositXntDialog() {
           <Button
             className="w-full"
             onClick={handleDeposit}
-            disabled={!selectedPool || !isAmountValid || parsedAmount > maxAmount || isSubmitting}
+            disabled={
+              !minimumOut || exceedsBalance || !!depositContext?.destinationProblem || isSubmitting
+            }
           >
             {isSubmitting ? 'Creating Proposal...' : 'Propose Stake Transaction'}
           </Button>

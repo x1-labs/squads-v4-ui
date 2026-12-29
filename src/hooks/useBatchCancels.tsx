@@ -1,18 +1,15 @@
-import { createContext, useContext, useState, useCallback, ReactNode } from 'react';
+import { createContext, useContext, ReactNode } from 'react';
+import { onePerTransaction, scopeKey } from '@/lib/scopedQueue';
+import type { Queued } from '@/lib/scopedQueue';
 import { useMultisigData } from './useMultisigData';
+import { useScopedQueue } from './useScopedQueue';
+import type { ScopedQueue } from './useScopedQueue';
 
 /** Max cancels in a single transaction (each adds ~47 bytes; ~20 fit) */
 export const MAX_BATCH_CANCELS = 12;
 
-export interface BatchCancelItem {
-  id: string;
-  /**
-   * The queue outlives navigation and Settings changes, and a transaction index
-   * only means something within one multisig, on one network, under one
-   * program. Canceling at threshold is final, so every item records all three
-   * (see scopeKey) and is only ever shown or sent under the same ones.
-   */
-  scope: string;
+/** Canceling at threshold is final, so it matters most here that an item keeps its scope. */
+export interface BatchCancelItem extends Queued {
   multisigPda: string;
   transactionIndex: number;
   label: string;
@@ -20,62 +17,13 @@ export interface BatchCancelItem {
 
 type NewItem = Omit<BatchCancelItem, 'id' | 'scope'>;
 
-const scopeKey = (rpcUrl: string, programId: string, multisigPda: string) =>
-  `${rpcUrl}|${programId}|${multisigPda}`;
+const BatchCancelsContext = createContext<ScopedQueue<BatchCancelItem> | null>(null);
 
-interface BatchCancelsStore {
-  items: BatchCancelItem[];
-  addItems: (items: Omit<BatchCancelItem, 'id'>[]) => number;
-  removeItems: (ids: string[]) => void;
-  clearScope: (scope: string) => void;
-}
-
-const BatchCancelsContext = createContext<BatchCancelsStore | null>(null);
-
-let nextId = 1;
-
-function merge(
-  prev: BatchCancelItem[],
-  incoming: Omit<BatchCancelItem, 'id'>[]
-): BatchCancelItem[] {
-  const next = [...prev];
-  for (const item of incoming) {
-    const sameScope = next.filter((i) => i.scope === item.scope);
-    if (sameScope.some((i) => i.transactionIndex === item.transactionIndex)) continue;
-    if (sameScope.length >= MAX_BATCH_CANCELS) continue;
-    next.push({ ...item, id: `cancel-${nextId++}-${Date.now()}` });
-  }
-  return next;
-}
+const fits = onePerTransaction(MAX_BATCH_CANCELS);
 
 export function BatchCancelsProvider({ children }: { children: ReactNode }) {
-  const [items, setItems] = useState<BatchCancelItem[]>([]);
-
-  // The count comes from the current render's items rather than from inside
-  // the updater, which React may run later, so callers get a reliable answer.
-  const addItems = useCallback(
-    (incoming: Omit<BatchCancelItem, 'id'>[]): number => {
-      const added = merge(items, incoming).length - items.length;
-      setItems((prev) => merge(prev, incoming));
-      return added;
-    },
-    [items]
-  );
-
-  const removeItems = useCallback((ids: string[]) => {
-    const drop = new Set(ids);
-    setItems((prev) => prev.filter((item) => !drop.has(item.id)));
-  }, []);
-
-  const clearScope = useCallback((scope: string) => {
-    setItems((prev) => prev.filter((item) => item.scope !== scope));
-  }, []);
-
-  return (
-    <BatchCancelsContext.Provider value={{ items, addItems, removeItems, clearScope }}>
-      {children}
-    </BatchCancelsContext.Provider>
-  );
+  const queue = useScopedQueue<BatchCancelItem>(fits);
+  return <BatchCancelsContext.Provider value={queue}>{children}</BatchCancelsContext.Provider>;
 }
 
 /**

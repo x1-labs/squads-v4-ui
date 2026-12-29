@@ -15,12 +15,33 @@ import {
   GuardianList,
   DetailBlock,
   Field,
+  ReadNotice,
   SummaryShell,
   ValueChange,
   accountByName,
+  useCautiousTone,
+  useMatchNote,
 } from './shared';
 import { useBridgeConfig, useBridgeRoles } from './hooks';
 import { readPubkeyArg } from './shared';
+import { NativeSymbol } from '@/lib/network';
+import { isSelfHandover } from '@/lib/instructions/currentState';
+import { applyPriorEffects, unknownFacts } from '@/lib/warpBridge/preflight';
+import { BridgeConfigAccount } from '@/lib/warpBridge/accounts';
+import { Read } from '@/lib/accountState';
+
+/** Whether the bridge is paused when this instruction runs; undefined when not known. */
+function pausedBefore(
+  config: Read<BridgeConfigAccount>,
+  { instruction, priorInstructions }: InstructionSummaryProps
+): boolean | undefined {
+  const facts = { ...unknownFacts(), configPaused: config?.paused };
+  return applyPriorEffects(facts, priorInstructions, instruction.programId).configPaused;
+}
+
+function formatFee(lamports: bigint | null, symbol: NativeSymbol): string {
+  return lamports === null ? '—' : formatNativeAmount(lamports, symbol);
+}
 
 /** `initialize` — one-time creation of the bridge config. */
 export const BridgeInitializeSummary: React.FC<InstructionSummaryProps> = ({ instruction }) => {
@@ -45,10 +66,7 @@ export const BridgeInitializeSummary: React.FC<InstructionSummaryProps> = ({ ins
         {admin && <AddressWithButtons address={admin} label="Admin" />}
         <Field
           label="Flat fee"
-          value={formatNativeAmount(
-            toBigInt(instruction.args?.flat_fee_lamports) ?? 0,
-            nativeSymbol
-          )}
+          value={formatFee(toBigInt(instruction.args?.flat_fee_lamports), nativeSymbol)}
           hint="Charged per bridge operation, in native currency"
         />
         <Field label="Percentage fee" value={formatBps(instruction.args?.percentage_fee_bps)} />
@@ -72,7 +90,7 @@ export const BridgeSetFeesSummary: React.FC<InstructionSummaryProps> = ({
   connection,
 }) => {
   const nativeSymbol = useNativeSymbol();
-  const { config } = useBridgeConfig(instruction, connection);
+  const { config, loading } = useBridgeConfig(instruction, connection);
   const admin = accountByName(instruction, 'admin', 1);
 
   const flatFee = toBigInt(instruction.args?.flat_fee_lamports);
@@ -82,20 +100,19 @@ export const BridgeSetFeesSummary: React.FC<InstructionSummaryProps> = ({
 
   const flatChanged = currentFlat !== null && flatFee !== null && currentFlat !== flatFee;
   const bpsChanged = currentBps !== null && bps !== null && currentBps !== bps;
-  const anyChange = flatChanged || bpsChanged;
+  const same =
+    currentFlat !== null && currentBps !== null && currentFlat === flatFee && currentBps === bps;
+  const matchNote = useMatchNote(same, 'set both fees to the values below');
 
   return (
     <SummaryShell
       icon="💰"
       title="Set Bridge Fees"
-      subtitle={
-        config && !anyChange
-          ? 'No change — both fees match the current config'
-          : 'Updates the fees charged on every bridge operation'
-      }
-      tone={anyChange ? 'amber' : 'gray'}
+      subtitle={matchNote ?? 'Sets the fees charged on every bridge operation'}
+      tone="amber"
     >
       <DetailBlock>
+        <ReadNotice what="current bridge config" value={config} loading={loading} />
         <Field
           label="Flat fee"
           hint="Charged once per bridge operation, in native currency"
@@ -106,7 +123,7 @@ export const BridgeSetFeesSummary: React.FC<InstructionSummaryProps> = ({
                 to={formatNativeAmount(flatFee!, nativeSymbol)}
               />
             ) : (
-              formatNativeAmount(flatFee ?? 0, nativeSymbol)
+              formatFee(flatFee, nativeSymbol)
             )
           }
         />
@@ -141,25 +158,29 @@ export const BridgeSetChainIdSummary: React.FC<InstructionSummaryProps> = ({
   instruction,
   connection,
 }) => {
-  const { config } = useBridgeConfig(instruction, connection);
+  const { config, loading } = useBridgeConfig(instruction, connection);
   const admin = accountByName(instruction, 'admin', 1);
 
   const chainId = toNumber(instruction.args?.chain_id);
   const currentChainId = config ? toNumber(config.chain_id) : null;
   const changed = currentChainId !== null && chainId !== null && currentChainId !== chainId;
+  const matchNote = useMatchNote(
+    chainId !== null && currentChainId === chainId,
+    `set the chain to ${formatChainId(chainId)}`
+  );
 
   return (
     <SummaryShell
       icon="🔗"
       title="Set Chain ID"
       subtitle={
-        changed
-          ? 'Changes which chain this deployment identifies as — mismatched IDs halt transfers in both directions'
-          : 'Sets which chain this deployment identifies as'
+        matchNote ??
+        `${changed ? 'Changes' : 'Sets'} which chain this deployment identifies as — a wrong ID halts transfers in both directions`
       }
-      tone={changed ? 'red' : 'blue'}
+      tone={changed ? 'red' : 'amber'}
     >
       <DetailBlock>
+        <ReadNotice what="current bridge config" value={config} loading={loading} />
         <Field
           label="Chain"
           hint="Used to validate sequence-number encoding on bridge-in and bridge-out"
@@ -186,24 +207,30 @@ export const BridgeTransferAdminSummary: React.FC<InstructionSummaryProps> = ({
   instruction,
   connection,
 }) => {
-  const { config } = useBridgeConfig(instruction, connection);
+  const { config, loading } = useBridgeConfig(instruction, connection);
   const newAdmin = readPubkeyArg(instruction.args?.new_admin);
   const signer = accountByName(instruction, 'admin', 1);
   const currentAdmin = config?.admin?.toBase58();
-  const isNoop = Boolean(newAdmin && currentAdmin && newAdmin === currentAdmin);
+  const toSelf = isSelfHandover(signer, newAdmin);
+  const matchNote = useMatchNote(
+    !toSelf && newAdmin !== undefined && newAdmin === currentAdmin,
+    'hand full admin control to this key',
+    'if the signer is the admin by then'
+  );
 
   return (
     <SummaryShell
       icon="🔑"
       title="Transfer Bridge Admin"
       subtitle={
-        isNoop
-          ? 'Already the admin — this proposal changes nothing'
-          : 'Hands full admin control of the bridge to a new key'
+        toSelf
+          ? 'The program rejects this: the new admin is the signer, who must already be the admin'
+          : (matchNote ?? 'Hands full admin control of the bridge to a new key')
       }
-      tone={isNoop ? 'gray' : 'red'}
+      tone="red"
     >
       <DetailBlock>
+        <ReadNotice what="current bridge config" value={config} loading={loading} />
         {currentAdmin && (
           <Field
             label="Current admin"
@@ -222,26 +249,24 @@ export const BridgeTransferAdminSummary: React.FC<InstructionSummaryProps> = ({
 };
 
 /** `pause` — halts all bridging, recording who paused it and why. */
-export const BridgePauseSummary: React.FC<InstructionSummaryProps> = ({
-  instruction,
-  connection,
-}) => {
-  const { config } = useBridgeConfig(instruction, connection);
+export const BridgePauseSummary: React.FC<InstructionSummaryProps> = (props) => {
+  const { instruction, connection } = props;
+  const { config, loading } = useBridgeConfig(instruction, connection);
   const authority = accountByName(instruction, 'authority', 2);
-  const alreadyPaused = config?.paused === true;
+  const matchNote = useMatchNote(
+    pausedBefore(config, props) === true,
+    'pause the bridge and replace the recorded reason'
+  );
 
   return (
     <SummaryShell
       icon="⏸️"
       title="Pause Bridge"
-      subtitle={
-        alreadyPaused
-          ? 'The bridge is already paused — this proposal changes nothing'
-          : 'Halts all bridging in and out until the bridge is unpaused'
-      }
-      tone={alreadyPaused ? 'gray' : 'red'}
+      subtitle={matchNote ?? 'Halts all bridging in and out until the bridge is unpaused'}
+      tone="red"
     >
       <DetailBlock>
+        <ReadNotice what="current bridge config" value={config} loading={loading} />
         <Field label="Reason" value={formatPauseReason(instruction.args?.reason)} />
         {config && (
           <Field
@@ -257,26 +282,30 @@ export const BridgePauseSummary: React.FC<InstructionSummaryProps> = ({
 };
 
 /** `unpause` — resumes bridging. */
-export const BridgeUnpauseSummary: React.FC<InstructionSummaryProps> = ({
-  instruction,
-  connection,
-}) => {
-  const { config } = useBridgeConfig(instruction, connection);
+export const BridgeUnpauseSummary: React.FC<InstructionSummaryProps> = (props) => {
+  const { instruction, connection } = props;
+  const { config, loading } = useBridgeConfig(instruction, connection);
   const admin = accountByName(instruction, 'admin', 1);
   const isPaused = config?.paused === true;
+  const matchNote = useMatchNote(pausedBefore(config, props) === false, 'unpause the bridge');
+  const tone = useCautiousTone('green', config, loading);
 
   return (
     <SummaryShell
       icon="▶️"
       title="Unpause Bridge"
-      subtitle={
-        config && !isPaused
-          ? 'The bridge is not paused — this proposal changes nothing'
-          : 'Resumes bridging in and out'
-      }
-      tone={config && !isPaused ? 'gray' : 'green'}
+      subtitle={matchNote ?? 'Resumes bridging in and out'}
+      tone={tone}
     >
       <DetailBlock>
+        <ReadNotice what="current bridge config" value={config} loading={loading} />
+        {config && (
+          <Field
+            label="Current state"
+            value={config.paused ? 'Paused' : 'Active'}
+            tone={config.paused ? 'red' : 'green'}
+          />
+        )}
         {config && isPaused && (
           <>
             <Field label="Paused for" value={formatPauseReason(config.pause_reason)} />
@@ -300,7 +329,7 @@ export const BridgeInitializeRolesSummary: React.FC<InstructionSummaryProps> = (
     <SummaryShell
       icon="🧑‍🤝‍🧑"
       title="Initialize Roles"
-      subtitle="Creates the account holding delegated pauser, fee-manager and registrar keys — run once per deployment"
+      subtitle="Creates the account that holds the pauser, fee manager, registrar and operations admin keys — run once per deployment"
       tone="indigo"
     >
       <DetailBlock>
@@ -316,7 +345,7 @@ export const BridgeSetRoleSummary: React.FC<InstructionSummaryProps> = ({
   instruction,
   connection,
 }) => {
-  const { roles } = useBridgeRoles(instruction, connection);
+  const { roles, loading } = useBridgeRoles(instruction, connection);
   const admin = accountByName(instruction, 'admin', 2);
 
   const role = describeRole(instruction.args?.role_type);
@@ -324,16 +353,22 @@ export const BridgeSetRoleSummary: React.FC<InstructionSummaryProps> = ({
   const revoking = instruction.args?.pubkey === null || instruction.args?.pubkey === undefined;
 
   const currentHolder = roles && role.field ? readPubkeyArg(roles[role.field]) : undefined;
+  const grantTone = useCautiousTone('indigo', roles, loading);
 
   return (
     <SummaryShell
       icon={revoking ? '🔒' : '🔑'}
       title={revoking ? `Revoke ${role.label} Role` : `Grant ${role.label} Role`}
-      subtitle={revoking ? `Removes the ${role.label.toLowerCase()} delegation` : role.description}
-      tone={revoking ? 'amber' : 'indigo'}
+      subtitle={
+        revoking
+          ? `Removes the ${role.label.toLowerCase()} delegation`
+          : (role.description ?? 'Grants a role this app does not know')
+      }
+      tone={revoking ? 'amber' : grantTone}
     >
       <DetailBlock>
-        <Field label="Role" value={role.label} hint={role.description} />
+        <Field label="Role" value={role.label} hint={revoking ? role.description : role.limits} />
+        <ReadNotice what="current roles account" value={roles} loading={loading} />
         {roles && (
           <Field
             label="Current holder"
@@ -361,27 +396,31 @@ export const BridgeSetV1DisabledSummary: React.FC<InstructionSummaryProps> = ({
   instruction,
   connection,
 }) => {
-  const { config } = useBridgeConfig(instruction, connection);
+  const { config, loading } = useBridgeConfig(instruction, connection);
   const admin = accountByName(instruction, 'admin', 1);
 
   const disabled = instruction.args?.disabled === true;
   const currentlyDisabled = config?.v1_in_disabled === true;
-  const changed = config !== null && currentlyDisabled !== disabled;
+  const changed = Boolean(config) && currentlyDisabled !== disabled;
+  const matchNote = useMatchNote(
+    Boolean(config) && !changed,
+    disabled ? 'turn legacy bridge-in off' : 'turn legacy bridge-in on again'
+  );
 
   return (
     <SummaryShell
       icon={disabled ? '🛑' : '↩️'}
       title={disabled ? 'Disable Legacy Bridge-In' : 'Re-enable Legacy Bridge-In'}
       subtitle={
-        config && !changed
-          ? `Legacy bridge-in is already ${disabled ? 'disabled' : 'enabled'} — this proposal changes nothing`
-          : disabled
-            ? 'Retires the v1 bridge-in path; only staged v2 guardian consensus will be accepted'
-            : 'Allows the legacy v1 bridge-in path again alongside staged v2 consensus'
+        matchNote ??
+        (disabled
+          ? 'Retires the v1 bridge-in path; only staged v2 guardian consensus will be accepted'
+          : 'Allows the legacy v1 bridge-in path again alongside staged v2 consensus')
       }
-      tone={config && !changed ? 'gray' : disabled ? 'amber' : 'red'}
+      tone={disabled ? 'amber' : 'red'}
     >
       <DetailBlock>
+        <ReadNotice what="current bridge config" value={config} loading={loading} />
         <Field
           label="Legacy bridge-in"
           hint="v1 accepts guardian signatures in one transaction; v2 stages them in a signature set first"
@@ -409,7 +448,7 @@ export const BridgeMigrateConfigSummary: React.FC<InstructionSummaryProps> = ({
   instruction,
   connection,
 }) => {
-  const { config } = useBridgeConfig(instruction, connection);
+  const { config, loading } = useBridgeConfig(instruction, connection);
   const admin = accountByName(instruction, 'admin', 1);
 
   return (
@@ -420,6 +459,7 @@ export const BridgeMigrateConfigSummary: React.FC<InstructionSummaryProps> = ({
       tone="amber"
     >
       <DetailBlock>
+        <ReadNotice what="current bridge config" value={config} loading={loading} />
         {config && (
           <>
             <Field label="Chain" value={formatChainId(config.chain_id)} />

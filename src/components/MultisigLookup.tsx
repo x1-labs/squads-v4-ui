@@ -13,6 +13,7 @@ import {
   VersionedTransactionResponse,
 } from '@solana/web3.js';
 import { identifyInstructionByDiscriminator } from '../lib/discriminators';
+import { isPublickey } from '../lib/isPublickey';
 import { useMultisigAddress } from '../hooks/useMultisigAddress';
 import { toast } from 'sonner';
 
@@ -29,9 +30,10 @@ const MultisigLookup: React.FC<MultisigLookupProps> = ({ onUpdate }) => {
   const [statusMessages, setStatusMessages] = useState<string[]>([]);
   const [foundMultisigs, setFoundMultisigs] = useState<Set<string>>(new Set());
   const [forceCancel, setForceCancel] = useState<boolean>(false);
+  const isValid = isPublickey(vaultAddress);
 
   const search = async (): Promise<void> => {
-    if (!vaultAddress) return;
+    if (!isValid) return;
     setSearching(true);
     setForceCancel(false);
     setStatusMessages([]);
@@ -121,6 +123,9 @@ const MultisigLookup: React.FC<MultisigLookupProps> = ({ onUpdate }) => {
         value={vaultAddress}
         onChange={(e) => setVaultAddress(e.target.value.trim())}
       />
+      {!isValid && vaultAddress.length > 0 && (
+        <p className="mt-2 text-xs text-red-500">Please enter a valid address.</p>
+      )}
       <Button
         onClick={() =>
           toast.promise(search, {
@@ -131,7 +136,7 @@ const MultisigLookup: React.FC<MultisigLookupProps> = ({ onUpdate }) => {
           })
         }
         className="mt-4"
-        disabled={searching}
+        disabled={searching || !isValid}
       >
         {searching ? 'Searching...' : 'Search'}
       </Button>

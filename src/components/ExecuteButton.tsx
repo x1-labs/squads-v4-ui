@@ -1,5 +1,4 @@
 import { PublicKey } from '@solana/web3.js';
-import type { AddressLookupTableAccount, TransactionInstruction } from '@solana/web3.js';
 import { Button } from './ui/button';
 import * as multisig from '@sqds/multisig';
 import { useWallet } from '@solana/wallet-adapter-react';
@@ -11,21 +10,16 @@ import { DialogContent, DialogTitle } from './ui/dialog';
 import { useEffect, useState } from 'react';
 import { AlertCircle, Clock } from 'lucide-react';
 import { Input } from './ui/input';
-import { range } from '@/lib/utils';
 import { useMultisigData } from '@/hooks/useMultisigData';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { getPriorityFeeMicroLamports } from '../lib/transaction/priorityFee';
 import { describeSendError, signSendAndConfirmV0 } from '../lib/transaction/signSendAndConfirm';
+import { consentCovers, loadExecutes } from '../lib/transaction/executes';
+import type { SignatureConsent } from '../lib/transaction/executes';
 import { toastSteps } from '../lib/transaction/toastSteps';
 import { useTimeLockStatus } from '@/hooks/useTimeLockStatus';
 import { formatCountdown } from '@/lib/timeLock';
-import { spendingLimitAccountsForActions } from '@/lib/spendingLimits';
-
-/** One execute to send: the instruction plus the lookup tables it needs to fit. */
-type Execute = {
-  instructions: TransactionInstruction[];
-  lookupTableAccounts?: AddressLookupTableAccount[];
-};
+import { MemberSignatureWarning } from './MemberSignatureWarning';
 
 type ExecuteButtonProps = {
   multisigPda: string;
@@ -48,6 +42,7 @@ const ExecuteButton = ({
     setIsOpen(false);
     setErrorMessage(null);
     setPriorityFeeEdited(false);
+    setConsent(null);
   };
   const wallet = useWallet();
   const walletModal = useWalletModal();
@@ -55,6 +50,7 @@ const ExecuteButton = ({
   // Once the user has typed a fee, the market lookup below must not replace it.
   const [priorityFeeEdited, setPriorityFeeEdited] = useState(false);
   const [computeUnitBudget, setComputeUnitBudget] = useState<number>(200_000);
+  const [consent, setConsent] = useState<SignatureConsent | null>(null);
 
   const timeLock = useTimeLockStatus(proposal, { countdown: true });
   const isTransactionReady = proposalStatus === 'Approved' && !timeLock.locked;
@@ -62,8 +58,33 @@ const ExecuteButton = ({
     ? new Date(timeLock.executableAt * 1000).toLocaleString()
     : '';
 
-  const { connection } = useMultisigData();
+  const { connection, rpcUrl } = useMultisigData();
   const queryClient = useQueryClient();
+
+  const prepare = (member: PublicKey) =>
+    loadExecutes({
+      connection,
+      multisigPda: new PublicKey(multisigPda),
+      transactionIndex,
+      programId: programId ? new PublicKey(programId) : multisig.PROGRAM_ID,
+      member,
+    });
+
+  // Programs that would get the member's own signature, looked up when the
+  // dialog opens. Undefined until known, which keeps Execute disabled.
+  const member = wallet.publicKey;
+  const signatureCheck = useQuery({
+    queryKey: [
+      'execute-signature',
+      { rpcUrl, programId, multisigPda, transactionIndex, member: member?.toBase58() },
+    ],
+    enabled: isOpen && !!member,
+    queryFn: async () => (await prepare(member!)).signedPrograms,
+  });
+  const signedPrograms = signatureCheck.data;
+  const usesMemberSignature = !!signedPrograms && signedPrograms.length > 0;
+  const hasConsent =
+    !member || (!!signedPrograms && consentCovers(consent, member, signedPrograms));
 
   // Seed the fee field from the live market when the dialog opens, so the value
   // shown is what this transaction's accounts are actually going for rather than
@@ -118,114 +139,27 @@ const ExecuteButton = ({
       throw new Error('Wallet not connected');
     }
     const member = wallet.publicKey;
-    let bigIntTransactionIndex = BigInt(transactionIndex);
 
     if (timeLock.locked) {
       throw new Error(`Time lock: this proposal can execute after ${executableAtLabel}.`);
     }
     if (!isTransactionReady) {
-      toast.error('Proposal has not reached threshold.');
-      return;
-    }
-
-    const [transactionPda] = multisig.getTransactionPda({
-      multisigPda: new PublicKey(multisigPda),
-      index: bigIntTransactionIndex,
-      programId: programId ? new PublicKey(programId) : multisig.PROGRAM_ID,
-    });
-
-    let txData;
-    let txType;
-    let configActions: multisig.types.ConfigAction[] = [];
-    try {
-      await multisig.accounts.VaultTransaction.fromAccountAddress(
-        // @ts-ignore
-        connection,
-        transactionPda
-      );
-      txType = 'vault';
-    } catch (error) {
-      try {
-        const configTransaction = await multisig.accounts.ConfigTransaction.fromAccountAddress(
-          // @ts-ignore
-          connection,
-          transactionPda
-        );
-        configActions = configTransaction.actions;
-        txType = 'config';
-      } catch (e) {
-        txData = await multisig.accounts.Batch.fromAccountAddress(
-          // @ts-ignore
-          connection,
-          transactionPda
-        );
-        txType = 'batch';
-      }
+      throw new Error('Proposal has not reached threshold.');
     }
 
     // Only the execute instructions. The pipeline attaches the compute budget
     // once simulation has measured what the work actually costs.
-    const executes: Execute[] = [];
-
     console.log('[ExecuteButton] Building transaction data');
+    const { executes, signedPrograms } = await prepare(member);
 
-    if (txType == 'vault') {
-      const resp = await multisig.instructions.vaultTransactionExecute({
-        multisigPda: new PublicKey(multisigPda),
-        // @ts-ignore
-        connection,
-        member,
-        transactionIndex: bigIntTransactionIndex,
-        programId: programId ? new PublicKey(programId) : multisig.PROGRAM_ID,
-      });
-      executes.push({
-        instructions: [resp.instruction],
-        lookupTableAccounts: resp.lookupTableAccounts,
-      });
-    } else if (txType == 'config') {
-      const program = programId ? new PublicKey(programId) : multisig.PROGRAM_ID;
-      const executeIx = multisig.instructions.configTransactionExecute({
-        multisigPda: new PublicKey(multisigPda),
-        member,
-        rentPayer: member,
-        transactionIndex: bigIntTransactionIndex,
-        spendingLimits: spendingLimitAccountsForActions(
-          configActions,
-          new PublicKey(multisigPda),
-          program
-        ),
-        programId: program,
-      });
-
-      executes.push({ instructions: [executeIx] });
-    } else if (txType == 'batch' && txData) {
-      const executedBatchIndex = txData.executedTransactionIndex;
-      const batchSize = txData.size;
-
-      if (executedBatchIndex === undefined || batchSize === undefined) {
-        throw new Error(
-          "executedBatchIndex or batchSize is undefined and can't execute the transaction"
-        );
-      }
-
-      const batchExecutes = await Promise.all(
-        range(executedBatchIndex + 1, batchSize).map(async (batchIndex) => {
-          const { instruction: transactionExecuteIx, lookupTableAccounts } =
-            await multisig.instructions.batchExecuteTransaction({
-              // @ts-ignore
-              connection,
-              member,
-              batchIndex: bigIntTransactionIndex,
-              transactionIndex: batchIndex,
-              multisigPda: new PublicKey(multisigPda),
-              programId: programId ? new PublicKey(programId) : multisig.PROGRAM_ID,
-            });
-
-          return { instructions: [transactionExecuteIx], lookupTableAccounts };
-        })
+    // This check decides, whatever the dialog showed. It covers every
+    // transaction of a batch before the first one is sent.
+    if (!consentCovers(consent, member, signedPrograms)) {
+      setConsent(null);
+      signatureCheck.refetch();
+      throw new Error(
+        "This proposal uses your own wallet's signature. Read the warning and confirm it first. Nothing was sent."
       );
-
-      executes.push(...batchExecutes);
     }
 
     console.log('[ExecuteButton] Built', executes.length, 'transaction(s) data');
@@ -244,7 +178,7 @@ const ExecuteButton = ({
       const position = executes.length > 1 ? ` ${i + 1} of ${executes.length}` : '';
       try {
         signatures.push(
-          await signSendAndConfirmV0(connection, wallet, executes[i].instructions, {
+          await signSendAndConfirmV0(connection, wallet, [executes[i].instruction], {
             lookupTables: executes[i].lookupTableAccounts,
             label: executes.length > 1 ? `ExecuteButton tx ${i + 1}` : 'ExecuteButton',
             priorityFeeMicroLamports: priorityFeeLamports,
@@ -297,7 +231,7 @@ const ExecuteButton = ({
     };
   };
   return (
-    <Dialog open={isOpen} onOpenChange={setIsOpen}>
+    <Dialog open={isOpen} onOpenChange={(open) => (open ? setIsOpen(true) : closeDialog())}>
       <DialogTrigger
         disabled={!isTransactionReady}
         className={`inline-flex h-8 items-center gap-1.5 whitespace-nowrap px-3 text-sm ${!isTransactionReady ? `bg-primary/50` : `bg-primary hover:bg-primary/90`} rounded-md text-primary-foreground`}
@@ -318,7 +252,7 @@ const ExecuteButton = ({
           'Execute'
         )}
       </DialogTrigger>
-      <DialogContent>
+      <DialogContent className="max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>Execute Transaction</DialogTitle>
           <DialogDescription>
@@ -360,8 +294,28 @@ const ExecuteButton = ({
           onChange={(e) => setComputeUnitBudget(Number(e.target.value))}
           value={computeUnitBudget}
         />
+        {member && usesMemberSignature && (
+          <MemberSignatureWarning
+            member={member.toBase58()}
+            programs={signedPrograms}
+            accepted={hasConsent}
+            onAcceptedChange={(accepted) =>
+              setConsent(accepted ? { member: member.toBase58(), programs: signedPrograms } : null)
+            }
+          />
+        )}
+        {member && !signedPrograms && (
+          <p
+            className={`text-sm ${signatureCheck.isError ? 'text-destructive' : 'text-muted-foreground'}`}
+          >
+            {signatureCheck.isError
+              ? "Could not read this transaction, so it is not known if it uses your own wallet's signature. Close this dialog and try again."
+              : "Checking if this proposal uses your own wallet's signature..."}
+          </p>
+        )}
         <Button
-          disabled={!isTransactionReady}
+          variant={usesMemberSignature ? 'destructive' : 'default'}
+          disabled={!isTransactionReady || !hasConsent}
           onClick={async () => {
             try {
               toast.promise(executeTransaction, {
@@ -399,7 +353,7 @@ const ExecuteButton = ({
           }}
           className="mr-2"
         >
-          Execute
+          {usesMemberSignature ? "Execute with my wallet's signature" : 'Execute'}
         </Button>
       </DialogContent>
     </Dialog>

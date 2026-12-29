@@ -52,6 +52,7 @@ import {
   accountByName,
   readPubkeyArg,
   BridgePreflightBlock,
+  useMatchNote,
   usePreflightHeadline,
 } from './shared';
 import {
@@ -180,6 +181,7 @@ export const BridgeSetRecoveryModeSummary: React.FC<InstructionSummaryProps> = (
   const known = decoded && currentVariant !== undefined && currentVariant !== null;
   const changed = known && currentVariant !== nextVariant;
   const enabling = decoded && nextVariant !== 'Disabled';
+  const matchNote = useMatchNote(known && !changed, `set recovery to ${next.label.toLowerCase()}`);
 
   const preflight = emptyPreflight();
   if (!decoded) preflight.unverified.push('The new recovery mode could not be decoded');
@@ -198,12 +200,11 @@ export const BridgeSetRecoveryModeSummary: React.FC<InstructionSummaryProps> = (
 
   const headline = usePreflightHeadline(preflight, loading, {
     subtitle:
-      known && !changed
-        ? `Recovery is already ${next.label.toLowerCase()} — this proposal changes nothing`
-        : !decoded
-          ? 'Changes the incident-recovery mode (new mode could not be decoded)'
-          : (next.description ?? 'Changes the incident-recovery mode'),
-    tone: known && !changed ? 'gray' : !decoded ? 'amber' : enabling ? 'red' : 'green',
+      matchNote ??
+      (!decoded
+        ? 'Changes the incident-recovery mode (new mode could not be decoded)'
+        : (next.description ?? 'Changes the incident-recovery mode')),
+    tone: !decoded ? 'amber' : enabling ? 'red' : 'green',
   });
 
   return (

@@ -4,14 +4,14 @@ import { useSquadConfig } from '@/hooks/useSquadConfig';
 import { useMultisigData } from '@/hooks/useMultisigData';
 import { useNetwork } from '@/hooks/useNetwork';
 import { getEnvSquads } from '@/lib/envSquads';
-import { isAccountNotFoundError } from '@/lib/network';
-import * as multisig from '@sqds/multisig';
+import { lookUpSquad } from '@/lib/squadLookup';
+import { isMember } from '@/lib/utils';
 import { PublicKey } from '@solana/web3.js';
 import { SavedSquad } from '@/types/squad';
 
 export function AutoAddEnvSquads() {
   const { publicKey } = useWallet();
-  const { connection } = useMultisigData();
+  const { connection, programId } = useMultisigData();
   const { network } = useNetwork();
   const { addSquad, squads } = useSquadConfig();
   const hasCheckedRef = useRef<string | null>(null);
@@ -21,9 +21,9 @@ export function AutoAddEnvSquads() {
     // addresses against a cluster we have not identified yet.
     if (!publicKey || !connection || !network) return;
 
-    // Keyed by wallet and network, so switching RPC re-runs the check. A squad
-    // absent from one cluster may exist on another.
-    const checkKey = `${publicKey.toBase58()}:${network.id}`;
+    // Keyed by wallet, network and program, so switching one of them re-runs the
+    // check. A squad absent from one cluster may exist on another.
+    const checkKey = `${publicKey.toBase58()}:${network.id}:${programId.toBase58()}`;
     if (hasCheckedRef.current === checkKey) return;
 
     const checkAndAddEnvSquads = async () => {
@@ -40,21 +40,12 @@ export function AutoAddEnvSquads() {
           if (alreadySaved) continue;
 
           try {
-            const multisigPubkey = new PublicKey(envSquad.address);
-            const multisigAccount = await multisig.accounts.Multisig.fromAccountAddress(
-              connection as any, // Type casting to handle Connection type mismatch
-              multisigPubkey
+            const lookup = await lookUpSquad(
+              connection,
+              new PublicKey(envSquad.address),
+              programId
             );
-
-            const isMember = multisigAccount.members.some(
-              (member) => member.key.toBase58() === publicKey.toBase58()
-            );
-
-            if (isMember) {
-              addSquad.mutate({ address: envSquad.address, name: envSquad.name });
-            }
-          } catch (error) {
-            if (isAccountNotFoundError(error)) {
+            if (lookup.status !== 'found') {
               // The squad belongs to another chain. The build inlines one set
               // of addresses while the RPC is user-configurable, so the two
               // routinely disagree. Expected, not a failure.
@@ -63,6 +54,11 @@ export function AutoAddEnvSquads() {
               );
               continue;
             }
+
+            if (isMember(publicKey, lookup.account.members)) {
+              addSquad.mutate({ address: envSquad.address, name: envSquad.name });
+            }
+          } catch (error) {
             console.error(`Failed to check membership for ${envSquad.name}:`, error);
           }
         }
@@ -81,7 +77,7 @@ export function AutoAddEnvSquads() {
     return () => clearTimeout(timer);
     // `mutate` is the stable handle; the mutation object itself changes every
     // render. `squads` is omitted to prevent loops.
-  }, [publicKey, connection, network, addSquad.mutate]);
+  }, [publicKey, connection, network, programId, addSquad.mutate]);
 
   return null;
 }

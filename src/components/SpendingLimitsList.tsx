@@ -3,6 +3,7 @@ import { useWallet } from '@solana/wallet-adapter-react';
 import { Button } from './ui/button';
 import RemoveSpendingLimitButton from './RemoveSpendingLimitButton';
 import UseSpendingLimitButton from './UseSpendingLimitButton';
+import { ErrorBoundary } from './ErrorBoundary';
 import { useSpendingLimits } from '@/hooks/useSpendingLimits';
 import type { SpendingLimitEntry } from '@/hooks/useSpendingLimits';
 import { useMultisig } from '@/hooks/useServices';
@@ -58,13 +59,26 @@ const SpendingLimitsList = ({ multisigPda, transactionIndex }: SpendingLimitsLis
   return (
     <div className="space-y-6">
       {limits.map((limit) => (
-        <SpendingLimitItem
+        <ErrorBoundary
           key={limit.address.toBase58()}
-          limit={limit}
-          multisigPda={multisigPda}
-          transactionIndex={transactionIndex}
-          nowSeconds={nowSeconds}
-        />
+          fallback={
+            <div className="space-y-1 rounded-md border border-destructive/30 bg-destructive/10 p-3">
+              <p className="text-sm text-destructive">
+                This spending limit could not be shown. It still exists and can be used.
+              </p>
+              <p className="break-all font-mono text-xs text-muted-foreground">
+                {limit.address.toBase58()}
+              </p>
+            </div>
+          }
+        >
+          <SpendingLimitItem
+            limit={limit}
+            multisigPda={multisigPda}
+            transactionIndex={transactionIndex}
+            nowSeconds={nowSeconds}
+          />
+        </ErrorBoundary>
       ))}
     </div>
   );

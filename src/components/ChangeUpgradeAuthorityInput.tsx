@@ -13,6 +13,7 @@ import {
 } from '@solana/web3.js';
 import { toast } from 'sonner';
 import { isPublickey } from '@/lib/isPublickey';
+import { BPF_LOADER_UPGRADEABLE_ID, checkedProgramDataAddress } from '@/lib/programData';
 import { SimplifiedProgramInfo } from '../hooks/useProgram';
 import { useMultisigData } from '../hooks/useMultisigData';
 import { useProposePermissions } from '../hooks/useProposePermissions';
@@ -59,7 +60,7 @@ const ChangeUpgradeAuthorityInput = ({
 
     const keys: AccountMeta[] = [
       {
-        pubkey: new PublicKey(programInfos.programDataAddress),
+        pubkey: checkedProgramDataAddress(programInfos),
         isWritable: true,
         isSigner: false,
       },
@@ -80,7 +81,7 @@ const ChangeUpgradeAuthorityInput = ({
     const transactionMessage = new TransactionMessage({
       instructions: [
         new TransactionInstruction({
-          programId: new PublicKey('BPFLoaderUpgradeab1e11111111111111111111111'),
+          programId: BPF_LOADER_UPGRADEABLE_ID,
           data: upgradeData,
           keys,
         }),

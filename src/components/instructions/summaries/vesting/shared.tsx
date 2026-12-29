@@ -4,6 +4,7 @@ import { NativeSymbol } from '@/lib/network';
 import { PreflightResult, isFinalProposalStatus, willFail } from '@/lib/preflight';
 import { useProposalStatus } from '../proposalStatus';
 import { toBigInt } from '@/lib/vesting/values';
+import { cautiousTone } from '@/lib/instructions/currentState';
 import { Field, Tone } from '../shared';
 
 export * from '../shared';
@@ -33,8 +34,7 @@ export const NativeAmountField: React.FC<{
 
 /**
  * Headline for a summary given its preflight. Every proposal the program will
- * reject is red; checks that could not run turn it amber; no-ops stay gray
- * (callers pass that as `normal`).
+ * reject is red; checks that are still running or could not run turn it amber.
  */
 export function usePreflightHeadline(
   preflight: PreflightResult,
@@ -42,7 +42,8 @@ export function usePreflightHeadline(
   normal: { subtitle: string; tone: Tone }
 ): { subtitle: string; tone: Tone } {
   const status = useProposalStatus();
-  if (loading || isFinalProposalStatus(status)) return normal;
+  if (isFinalProposalStatus(status)) return normal;
+  if (loading) return { ...normal, tone: cautiousTone(normal.tone, undefined, true) };
   if (willFail(preflight)) {
     return {
       subtitle: 'The program would reject this proposal as the chain stands now — see why below',

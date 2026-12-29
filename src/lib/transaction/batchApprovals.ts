@@ -12,7 +12,9 @@ export interface ApprovalItem {
 
 /**
  * Batch approve multiple proposals in a single transaction.
- * Each proposal gets proposalCreate (if needed) + proposalApprove instructions.
+ * Each proposal gets proposalCreate or proposalActivate (if needed) + proposalApprove
+ * instructions. Get the items from `planBatchApprovals`, which leaves out a draft
+ * Squads batch: activating and approving one together would approve unseen contents.
  *
  * Sends through the shared pipeline, so it gets the same priority fee, sized
  * compute budget, fresh blockhash and rebroadcast-until-expiry as a single

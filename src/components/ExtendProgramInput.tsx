@@ -6,6 +6,7 @@ import { useWalletModal } from '@solana/wallet-adapter-react-ui';
 import { AlertCircle, Info } from 'lucide-react';
 import { AccountMeta, PublicKey, SystemProgram, TransactionInstruction } from '@solana/web3.js';
 import { toast } from 'sonner';
+import { BPF_LOADER_UPGRADEABLE_ID, checkedProgramDataAddress } from '@/lib/programData';
 import { SimplifiedProgramInfo } from '../hooks/useProgram';
 import { useMultisigData } from '../hooks/useMultisigData';
 import { useQueryClient } from '@tanstack/react-query';
@@ -53,7 +54,7 @@ const ExtendProgramInput = ({ programInfos }: ExtendProgramInputProps) => {
 
     const keys: AccountMeta[] = [
       {
-        pubkey: new PublicKey(programInfos.programDataAddress),
+        pubkey: checkedProgramDataAddress(programInfos),
         isWritable: true,
         isSigner: false,
       },
@@ -95,7 +96,7 @@ const ExtendProgramInput = ({ programInfos }: ExtendProgramInputProps) => {
       wallet,
       [
         new TransactionInstruction({
-          programId: new PublicKey('BPFLoaderUpgradeab1e11111111111111111111111'),
+          programId: BPF_LOADER_UPGRADEABLE_ID,
           data: extendData,
           keys,
         }),

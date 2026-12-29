@@ -15,6 +15,8 @@ import {
 } from '@solana/web3.js';
 import { toast } from 'sonner';
 import { isPublickey } from '@/lib/isPublickey';
+import { BPF_LOADER_UPGRADEABLE_ID, checkedProgramDataAddress } from '@/lib/programData';
+import { parseBufferHeader } from '@/lib/programBuffer';
 import { SimplifiedProgramInfo } from '../hooks/useProgram';
 import { useMultisigData } from '../hooks/useMultisigData';
 import { useProposePermissions } from '../hooks/useProposePermissions';
@@ -63,25 +65,23 @@ const CreateProgramUpgradeInput = ({
 
         if (cancelled) return;
 
-        if (!accountInfo) {
+        const buffer = parseBufferHeader(accountInfo);
+        if (buffer.kind === 'missing') {
           setBufferWarning('Buffer account not found on-chain.');
           return;
         }
 
-        const data = accountInfo.data;
-        const accountType = data.readUInt32LE(0);
-        if (accountType !== 1) {
+        if (buffer.kind === 'notBuffer') {
           setBufferWarning('Account is not a BPF Loader buffer.');
           return;
         }
 
-        const hasAuthority = data[4] === 1;
-        if (!hasAuthority) {
+        if (buffer.authority === null) {
           setBufferWarning('Buffer has no authority set (immutable).');
           return;
         }
 
-        const authority = new PublicKey(data.slice(5, 37));
+        const authority = new PublicKey(buffer.authority);
         const vaultAddress = new PublicKey(multisigVault);
 
         if (!authority.equals(vaultAddress)) {
@@ -130,7 +130,7 @@ const CreateProgramUpgradeInput = ({
 
     const keys: AccountMeta[] = [
       {
-        pubkey: new PublicKey(programInfos.programDataAddress),
+        pubkey: checkedProgramDataAddress(programInfos),
         isWritable: true,
         isSigner: false,
       },
@@ -171,7 +171,7 @@ const CreateProgramUpgradeInput = ({
     const transactionMessage = new TransactionMessage({
       instructions: [
         new TransactionInstruction({
-          programId: new PublicKey('BPFLoaderUpgradeab1e11111111111111111111111'),
+          programId: BPF_LOADER_UPGRADEABLE_ID,
           data: upgradeData,
           keys,
         }),
@@ -239,7 +239,7 @@ const CreateProgramUpgradeInput = ({
             toast.promise(changeUpgradeAuth, {
               id: 'transaction',
               loading: 'Loading...',
-              success: proposedMessage('Upgrade authority change proposed.', canVote),
+              success: proposedMessage('Program upgrade proposed.', canVote),
               error: (e) => `Failed to propose: ${e}`,
             })
           }

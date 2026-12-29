@@ -1,20 +1,19 @@
 import * as multisig from '@sqds/multisig';
 import { PublicKey } from '@solana/web3.js';
-import type {
-  AddressLookupTableAccount,
-  Connection,
-  TransactionInstruction,
-} from '@solana/web3.js';
+import type { Connection } from '@solana/web3.js';
 import type { WalletContextState } from '@solana/wallet-adapter-react';
 import { signSendAndConfirmV0 } from '~/lib/transaction/signSendAndConfirm';
-import { spendingLimitAccountsForActions } from '~/lib/spendingLimits';
+import type { SendStep } from '~/lib/transaction/signSendAndConfirm';
+import type { Execute } from '~/lib/transaction/executes';
 
 export interface ExecuteItem {
   transactionIndex: number;
+  execute: Execute;
 }
 
 /**
- * Batch execute multiple approved proposals in a single transaction.
+ * Batch execute multiple approved proposals in a single transaction. Get the
+ * items from `planBatchExecutes`, which leaves out what must not run in a batch.
  *
  * Sends through the shared pipeline: priority fee, compute budget sized by
  * simulation (a vault execute CPIs into arbitrary programs, so the runtime
@@ -26,102 +25,43 @@ export async function submitBatchExecutes(
   multisigPda: string,
   programId: PublicKey,
   wallet: WalletContextState,
-  onProgress?: (msg: string) => void
+  onStep?: (step: SendStep) => void
 ): Promise<string> {
   if (!wallet.publicKey || !wallet.signTransaction) {
     throw new Error('Wallet must be connected');
   }
 
-  const member = wallet.publicKey;
   const multisigPubkey = new PublicKey(multisigPda);
-
-  onProgress?.('Building execute transaction...');
-
-  const instructions: TransactionInstruction[] = [];
-  const allLookupTables: AddressLookupTableAccount[] = [];
   const writableAccounts: PublicKey[] = [multisigPubkey];
 
   for (const item of items) {
-    const transactionIndexBN = BigInt(item.transactionIndex);
-    const [transactionPda] = multisig.getTransactionPda({
-      multisigPda: multisigPubkey,
-      index: transactionIndexBN,
-      programId,
-    });
-    const [proposalPda] = multisig.getProposalPda({
-      multisigPda: multisigPubkey,
-      transactionIndex: transactionIndexBN,
-      programId,
-    });
-    writableAccounts.push(transactionPda, proposalPda);
-
-    // Determine transaction type
-    let txType: 'vault' | 'config' | 'unknown' = 'unknown';
-    let configActions: multisig.types.ConfigAction[] = [];
-    try {
-      await multisig.accounts.VaultTransaction.fromAccountAddress(
-        connection as any,
-        transactionPda
-      );
-      txType = 'vault';
-    } catch {
-      try {
-        const configTransaction = await multisig.accounts.ConfigTransaction.fromAccountAddress(
-          connection as any,
-          transactionPda
-        );
-        configActions = configTransaction.actions;
-        txType = 'config';
-      } catch {
-        // Skip unknown types
-      }
-    }
-
-    if (txType === 'vault') {
-      const resp = await multisig.instructions.vaultTransactionExecute({
+    const index = BigInt(item.transactionIndex);
+    writableAccounts.push(
+      multisig.getTransactionPda({ multisigPda: multisigPubkey, index, programId })[0],
+      multisig.getProposalPda({
         multisigPda: multisigPubkey,
-        connection: connection as any,
-        member,
-        transactionIndex: transactionIndexBN,
+        transactionIndex: index,
         programId,
-      });
-      instructions.push(resp.instruction);
-      if (resp.lookupTableAccounts) {
-        allLookupTables.push(...resp.lookupTableAccounts);
-      }
-    } else if (txType === 'config') {
-      const executeIx = multisig.instructions.configTransactionExecute({
-        multisigPda: multisigPubkey,
-        member,
-        rentPayer: member,
-        transactionIndex: transactionIndexBN,
-        spendingLimits: spendingLimitAccountsForActions(configActions, multisigPubkey, programId),
-        programId,
-      });
-      instructions.push(executeIx);
-    }
-  }
-
-  if (instructions.length === 0) {
-    throw new Error('No executable transactions found');
+      })[0]
+    );
   }
 
   // Deduplicate lookup tables by address
+  const allLookupTables = items.flatMap((item) => item.execute.lookupTableAccounts);
   const uniqueLookupTables = Array.from(
     new Map(allLookupTables.map((t) => [t.key.toBase58(), t])).values()
   );
 
-  const progressText = {
-    preparing: 'Simulating and pricing transaction...',
-    signing: 'Requesting wallet signature...',
-    confirming: 'Confirming...',
-  };
-
-  return signSendAndConfirmV0(connection, wallet, instructions, {
-    lookupTables: uniqueLookupTables,
-    writableAccounts,
-    label: `BatchExecutes(${instructions.length})`,
-    tooLargeHint: 'Select fewer transactions.',
-    onStep: (step) => onProgress?.(progressText[step]),
-  });
+  return signSendAndConfirmV0(
+    connection,
+    wallet,
+    items.map((item) => item.execute.instruction),
+    {
+      lookupTables: uniqueLookupTables,
+      writableAccounts,
+      label: `BatchExecutes(${items.length})`,
+      tooLargeHint: 'Select fewer transactions.',
+      onStep,
+    }
+  );
 }

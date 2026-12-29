@@ -46,7 +46,15 @@ export function formatCounterparty(value: unknown): string | null {
   }
 }
 
-/** Format a token amount using the registry's decimals. */
+/** A raw amount, for when the decimals are not known or the exact figure matters. */
+export function formatBaseUnits(raw: bigint): string {
+  return `${raw.toLocaleString()} base unit${raw === BigInt(1) ? '' : 's'}`;
+}
+
+/**
+ * Format a token amount using the registry's decimals, to the last digit.
+ * Without decimals the raw amount is labeled as base units.
+ */
 export function formatTokenUnits(
   amount: unknown,
   decimals: number | null,
@@ -55,8 +63,9 @@ export function formatTokenUnits(
   const raw = toBigInt(amount);
   if (raw === null) return '—';
 
+  if (decimals === null) return formatBaseUnits(raw);
   const suffix = symbol ? ` ${symbol}` : '';
-  if (decimals === null || decimals <= 0) return `${raw.toLocaleString()}${suffix}`;
+  if (decimals <= 0) return `${raw.toLocaleString()}${suffix}`;
 
   // Built by repeated multiplication: the ** operator needs an ES2016+ target.
   let divisor = BigInt(1);
@@ -66,7 +75,7 @@ export function formatTokenUnits(
   const fraction = (raw % divisor).toString().padStart(decimals, '0').replace(/0+$/, '');
 
   return fraction
-    ? `${whole.toLocaleString()}.${fraction.slice(0, 4)}${suffix}`
+    ? `${whole.toLocaleString()}.${fraction}${suffix}`
     : `${whole.toLocaleString()}${suffix}`;
 }
 
@@ -86,20 +95,29 @@ export function formatLimit(
   return formatTokenUnits(amount, decimals, symbol);
 }
 
-/** Human duration for the whale delay, which is stored in seconds. */
+/** Exact duration for the whale delay, which is stored in seconds. */
 export function formatDuration(seconds: unknown): string {
-  const total = toNumber(seconds);
+  const total = toBigInt(seconds);
   if (total === null) return '—';
-  if (total === 0) return 'No delay';
+  if (total === BigInt(0)) return 'No delay';
+  if (total < BigInt(0)) return `${total.toLocaleString()} seconds`;
 
-  const abs = Math.abs(total);
-  if (abs >= 86400)
-    return `${(abs / 86400).toLocaleString(undefined, { maximumFractionDigits: 1 })} days`;
-  if (abs >= 3600)
-    return `${(abs / 3600).toLocaleString(undefined, { maximumFractionDigits: 1 })} hours`;
-  if (abs >= 60)
-    return `${(abs / 60).toLocaleString(undefined, { maximumFractionDigits: 1 })} minutes`;
-  return `${abs} seconds`;
+  const units: [number, string][] = [
+    [86400, 'day'],
+    [3600, 'hour'],
+    [60, 'minute'],
+    [1, 'second'],
+  ];
+  let rest = total;
+  const parts: string[] = [];
+  for (const [size, name] of units) {
+    const count = rest / BigInt(size);
+    rest %= BigInt(size);
+    if (count > BigInt(0)) {
+      parts.push(`${count.toLocaleString()} ${name}${count === BigInt(1) ? '' : 's'}`);
+    }
+  }
+  return parts.join(' ');
 }
 
 /**
@@ -144,37 +162,43 @@ export function formatPauseReason(value: unknown): string {
   return code !== null && code !== undefined ? `${label} (code ${code})` : label;
 }
 
+type RoleField = 'pauser' | 'fee_manager' | 'registrar' | 'operations_admin';
+
 /**
- * Human labels for the `RoleType` enum, with what each role may do and the
- * field it maps to on the `Roles` account.
+ * Human labels for the `RoleType` enum, with what each role may and may not do
+ * and the field it maps to on the `Roles` account. The powers follow the
+ * authority checks in the program (auth.rs and its callers), not the names.
  */
 export const ROLE_TYPES: Record<
   string,
-  {
-    label: string;
-    description: string;
-    field: 'pauser' | 'fee_manager' | 'registrar' | 'operations_admin';
-  }
+  { label: string; description: string; limits: string; field: RoleField }
 > = {
   Pauser: {
     label: 'Pauser',
-    description: 'May pause and unpause the bridge without full admin rights',
+    description: 'May pause the bridge, pause single tokens and turn on manual review',
+    limits:
+      'Cannot unpause the bridge, resume tokens or turn off manual review; that needs root or the operations admin',
     field: 'pauser',
   },
   FeeManager: {
     label: 'Fee manager',
-    description: 'May adjust bridge fee parameters',
+    description:
+      'May set the bridge fees and the fees of each token, including the account that receives the token fees',
+    limits: 'Cannot change the account that receives the bridge fees',
     field: 'fee_manager',
   },
   Registrar: {
     label: 'Registrar',
-    description: 'May register new tokens for bridging',
+    description: 'Gives no rights in the current program: only root may register tokens',
+    limits: 'No instruction checks this role today; a later program version could give it rights',
     field: 'registrar',
   },
   OperationsAdmin: {
     label: 'Operations admin',
     description:
-      'May pause and resume tokens, set token limits, change manual review and release held transfers; cannot run incident recovery',
+      'May pause and unpause the bridge and its tokens, set token limits, whale limits and all fees (including the account that receives token fees), turn manual review on and off, and release held transfers',
+    limits:
+      'Cannot run incident recovery, change guardians or roles, register tokens or transfer the admin',
     field: 'operations_admin',
   },
 };
@@ -182,7 +206,8 @@ export const ROLE_TYPES: Record<
 export function describeRole(value: unknown): {
   label: string;
   description?: string;
-  field?: 'pauser' | 'fee_manager' | 'registrar' | 'operations_admin';
+  limits?: string;
+  field?: RoleField;
 } {
   const variant = enumVariantName(value);
   if (!variant) return { label: 'Unknown role' };

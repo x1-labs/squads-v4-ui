@@ -1,12 +1,21 @@
 import React from 'react';
+import { Connection } from '@solana/web3.js';
+import { AlertTriangle } from 'lucide-react';
 import { InstructionSummaryProps } from '@/lib/instructions/types';
 import { AddressWithButtons } from '@/components/AddressWithButtons';
+import { isFinalProposalStatus } from '@/lib/preflight';
+import { bufferNotices, readBuffer } from '@/lib/programBuffer';
+import { useProposalStatus } from './proposalStatus';
+import { useProgramAccount } from './useProgramAccount';
 
 /**
  * Summary component for BPF Upgradeable Loader Upgrade instruction
  * Displays the program being upgraded and the buffer containing new code
  */
-export const ProgramUpgradeSummary: React.FC<InstructionSummaryProps> = ({ instruction }) => {
+export const ProgramUpgradeSummary: React.FC<InstructionSummaryProps> = ({
+  instruction,
+  connection,
+}) => {
   const data = instruction.data as any;
 
   // Try to get addresses from instruction data first, fall back to accounts
@@ -61,6 +70,88 @@ export const ProgramUpgradeSummary: React.FC<InstructionSummaryProps> = ({ instr
         {spillAddress && <AddressWithButtons address={spillAddress} label="Spill (Refund)" />}
         {authority && <AddressWithButtons address={authority} label="Authority" />}
       </div>
+
+      {bufferAddress && (
+        <BufferCheckBlock
+          connection={connection}
+          bufferAddress={bufferAddress}
+          upgradeAuthority={authority}
+        />
+      )}
+    </div>
+  );
+};
+
+const NOTICE_CLASS = {
+  red: 'border-red-500/50 bg-red-500/10 text-red-600 dark:text-red-400',
+  amber: 'border-amber-500/50 bg-amber-500/10 text-amber-600 dark:text-amber-400',
+};
+
+/** Who can still change the code in the buffer, and the hash of that code. */
+const BufferCheckBlock: React.FC<{
+  connection: Connection;
+  bufferAddress: string;
+  upgradeAuthority?: string;
+}> = ({ connection, bufferAddress, upgradeAuthority }) => {
+  const status = useProposalStatus();
+  // The loader closes the buffer when the upgrade runs, so a finished proposal has nothing to check.
+  const finished = isFinalProposalStatus(status);
+  // The status is in the key so that the buffer is read again after the vote.
+  const { data: check, loading } = useProgramAccount(
+    !finished && `${bufferAddress}:${status}`,
+    () => readBuffer(connection, bufferAddress)
+  );
+
+  if (finished) {
+    return (
+      <div className="text-xs text-muted-foreground">
+        Proposal is {status === 'Cancelled' ? 'canceled' : status?.toLowerCase()}. The buffer is
+        checked only while a proposal can still execute.
+      </div>
+    );
+  }
+  if (loading || !check) {
+    return <div className="text-xs text-muted-foreground">Reading the buffer account…</div>;
+  }
+
+  const notices = bufferNotices(check, upgradeAuthority, status !== undefined);
+  return (
+    <div className="space-y-2">
+      {notices.map(({ tone, text }) => (
+        <div
+          key={text}
+          className={`flex items-start gap-2 rounded-lg border p-3 font-medium ${NOTICE_CLASS[tone]}`}
+        >
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+          <span className="min-w-0 break-words">{text}</span>
+        </div>
+      ))}
+      {check.kind === 'buffer' && (
+        <div className="space-y-2 rounded-lg border border-border/50 bg-muted/30 p-3">
+          {check.authority && (
+            <AddressWithButtons address={check.authority} label="Buffer authority" />
+          )}
+          {check.code && check.code.size > 0 && (
+            <>
+              <div className="grid grid-cols-[80px,1fr] gap-2">
+                <span className="text-muted-foreground">Code hash:</span>
+                <code className="break-all rounded bg-muted px-1.5 py-0.5 text-xs">
+                  {check.code.sha256}
+                </code>
+              </div>
+              <div className="text-xs text-muted-foreground">
+                SHA-256 of the {check.code.size.toLocaleString()} program bytes in the buffer,
+                without trailing zeros. Compare it with the output of{' '}
+                <code>solana-verify get-executable-hash</code> for a build you verified. Do not use{' '}
+                <code>sha256sum</code>: it includes the trailing zeros.
+              </div>
+            </>
+          )}
+          <div className="text-xs text-muted-foreground">
+            Read when this page loaded. Reload the page to check again before you execute.
+          </div>
+        </div>
+      )}
     </div>
   );
 };

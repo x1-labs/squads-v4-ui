@@ -1,7 +1,8 @@
-import { Connection, PublicKey, SystemProgram } from '@solana/web3.js';
+import { Connection, PublicKey } from '@solana/web3.js';
 import { BorshAccountsCoder } from '@coral-xyz/anchor';
 import warpBridgeIdl from '../idls/warp_bridge.json';
-import { createAnchorAccountFetcher } from '../idls/accountFetcher';
+import { isInitializedAccount } from '../accountState';
+import type { ReadResult } from '../accountState';
 
 /**
  * The bridge is deployed under one program ID on every chain it spans, so PDAs
@@ -151,92 +152,62 @@ export interface BridgeVaultAccount {
   bump: number;
 }
 
-/** Cached reader for this program's on-chain accounts. */
-const fetchBridgeAccount = createAnchorAccountFetcher(warpBridgeIdl, 'warp bridge');
-
 /**
- * Fetch the current bridge `Config`. Summaries use this to show what a proposal
+ * Read the current bridge `Config`. Summaries use this to show what a proposal
  * actually changes rather than only what it sets.
  */
 export function fetchBridgeConfig(
   connection: Connection,
   programId: string
-): Promise<BridgeConfigAccount | null> {
-  return readBridgeAccount<BridgeConfigAccount>(
-    connection,
-    'Config',
-    getBridgeConfigPda(programId)
-  ).then(valueOrNull);
+): Promise<ReadResult<BridgeConfigAccount>> {
+  return readBridgeAccount(connection, 'Config', getBridgeConfigPda(programId));
 }
 
-/** Fetch the current delegated `Roles`. */
+/** Read the current delegated `Roles`. */
 export function fetchBridgeRoles(
   connection: Connection,
   programId: string
-): Promise<BridgeRolesAccount | null> {
-  return fetchBridgeAccount<BridgeRolesAccount>(connection, 'Roles', getBridgeRolesPda(programId));
+): Promise<ReadResult<BridgeRolesAccount>> {
+  return readBridgeAccount(connection, 'Roles', getBridgeRolesPda(programId));
 }
 
-/** Fetch the current v2 `GuardianSet`. */
+/** Read the current v2 `GuardianSet`. */
 export function fetchGuardianSet(
   connection: Connection,
   programId: string
-): Promise<GuardianSetAccount | null> {
-  return fetchBridgeAccount<GuardianSetAccount>(
-    connection,
-    'GuardianSet',
-    getGuardianSetPda(programId)
-  );
+): Promise<ReadResult<GuardianSetAccount>> {
+  return readBridgeAccount(connection, 'GuardianSet', getGuardianSetPda(programId));
 }
 
 /**
- * Fetch a token's registry entry. This is the authoritative source for a
+ * Read a token's registry entry. This is the authoritative source for a
  * token's decimals and symbol, so summaries prefer it over mint metadata.
  */
 export function fetchTokenRegistry(
   connection: Connection,
   programId: string,
   localMint: string | PublicKey
-): Promise<TokenRegistryAccount | null> {
-  return readBridgeAccount<TokenRegistryAccount>(
-    connection,
-    'TokenRegistryEntry',
-    getTokenRegistryPda(programId, localMint)
-  ).then(valueOrNull);
-}
-
-/** Fetch a token's vault. */
-export function fetchBridgeVault(
-  connection: Connection,
-  programId: string,
-  localMint: string | PublicKey
-): Promise<BridgeVaultAccount | null> {
-  return fetchBridgeAccount<BridgeVaultAccount>(
-    connection,
-    'Vault',
-    getBridgeVaultPda(programId, localMint)
-  );
+): Promise<ReadResult<TokenRegistryAccount>> {
+  return fetchTokenRegistryAt(connection, getTokenRegistryPda(programId, localMint));
 }
 
 /**
- * Fetch a registry entry by its account address, for instructions that pass
+ * Read a registry entry by its account address, for instructions that pass
  * the `token_registry` account without naming the mint in their arguments.
  */
 export function fetchTokenRegistryAt(
   connection: Connection,
-  address: string
-): Promise<TokenRegistryAccount | null> {
-  return readBridgeAccount<TokenRegistryAccount>(connection, 'TokenRegistryEntry', address).then(
-    valueOrNull
-  );
+  address: string | PublicKey
+): Promise<ReadResult<TokenRegistryAccount>> {
+  return readBridgeAccount(connection, 'TokenRegistryEntry', address);
 }
 
-/** A read that tells a missing account apart from a failed one. */
-export type ReadResult<T> = { ok: true; value: T | null } | { ok: false };
-
-/** For display reads, where missing and failed both mean "nothing to show". */
-function valueOrNull<T>(result: ReadResult<T>): T | null {
-  return result.ok ? result.value : null;
+/** Read a vault by its account address; `set_vault_balance` names no mint. */
+export function fetchBridgeVaultAt(
+  connection: Connection,
+  address: string
+): Promise<ReadResult<BridgeVaultAccount>> {
+  return readBridgeAccount(connection, 'Vault', address);
 }
 
 const READ_TTL_MS = 15_000;
@@ -244,10 +215,9 @@ const readCache = new Map<string, { fetchedAt: number; value: Promise<ReadResult
 let readCoder: BorshAccountsCoder | null | undefined;
 
 /**
- * Fetch and decode one bridge account for preflight checks. Unlike
- * `fetchBridgeAccount`, a missing account resolves to `{ ok: true, value: null }`
- * and a failed read to `{ ok: false }`, so guards can report the latter as
- * unverified. Pass `accountName: null` to check occupancy only: `true` when the
+ * Fetch and decode one bridge account. A missing account resolves to
+ * `{ ok: true, value: null }` and a failed read to `{ ok: false }`, so guards
+ * can report the latter as unverified. Pass `accountName: null` to check occupancy only: `true` when the
  * account is program-owned or holds data, `null` when it is absent or only
  * prefunded.
  */
@@ -264,13 +234,9 @@ export function readBridgeAccount<T>(
   const value: Promise<ReadResult<T>> = connection
     .getAccountInfo(toPublicKey(address))
     .then((info): ReadResult<T> => {
-      if (!info) return { ok: true, value: null };
-      // Existence mode: a system-owned, zero-data account is only prefunded,
-      // which `init` and `require_empty_system_pda` both accept.
-      if (accountName === null) {
-        const occupied = !info.owner.equals(SystemProgram.programId) || info.data.length > 0;
-        return { ok: true, value: (occupied ? true : null) as T };
-      }
+      // `init` and `require_empty_system_pda` both accept a prefunded address.
+      if (!info || !isInitializedAccount(info)) return { ok: true, value: null };
+      if (accountName === null) return { ok: true, value: true as T };
       if (readCoder === undefined) {
         try {
           readCoder = new BorshAccountsCoder(warpBridgeIdl as any);

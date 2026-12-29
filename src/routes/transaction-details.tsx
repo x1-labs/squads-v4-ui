@@ -1,14 +1,12 @@
-import React, { useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
+import { useQuery } from '@tanstack/react-query';
 import { Connection, PublicKey } from '@solana/web3.js';
 import { TransactionDecoder } from '@/components/TransactionDecoder';
 import { ApprovalStatus } from '@/components/ApprovalStatus';
-import { useRpcUrl } from '@/hooks/useSettings';
+import { FullAddress, ProblemPanel } from '@/components/ProblemPanel';
 import { useMultisigData } from '@/hooks/useMultisigData';
 import { useMultisig } from '@/hooks/useServices';
-import { useMultisigAddress } from '@/hooks/useMultisigAddress';
-import { useSquadConfig } from '@/hooks/useSquadConfig';
-import * as multisig from '@sqds/multisig';
 import { Button } from '@/components/ui/button';
 import { SplitButton } from '@/components/ui/split-button';
 import ApproveButton from '@/components/ApproveButton';
@@ -16,6 +14,9 @@ import RejectButton from '@/components/RejectButton';
 import ExecuteButton from '@/components/ExecuteButton';
 import CancelButton from '@/components/CancelButton';
 import { getDecoderInstance } from '@/lib/transaction/decoderInstance';
+import { loadTransactionDetails } from '@/lib/transaction/transactionDetails';
+import type { DecodedTransaction } from '@/lib/transaction/simpleDecoder';
+import { unreadParts } from '@/lib/transaction/unread';
 import { extractTransactionTags } from '@/lib/instructions/extractor';
 import { TransactionTag } from '@/lib/instructions/types';
 import { TransactionTagList } from '@/components/TransactionTag';
@@ -28,176 +29,84 @@ import { useBatchCancels } from '@/hooks/useBatchCancels';
 import { isTransactionStale } from '@/lib/proposals';
 import { toast } from 'sonner';
 
+async function loadTags(
+  connection: Connection,
+  multisigPda: PublicKey,
+  index: bigint,
+  programId: PublicKey
+): Promise<TransactionTag[]> {
+  try {
+    const decoder = getDecoderInstance(connection);
+    const decoded = await decoder.decodeVaultTransaction(multisigPda, index, programId);
+    if (decoded.error || decoded.instructions.length === 0) return [];
+    return extractTransactionTags(decoded).tags;
+  } catch (err) {
+    console.debug('Failed to extract tags', err);
+    return [];
+  }
+}
+
 export default function TransactionDetailsPage() {
   const { transactionPda } = useParams<{ transactionPda: string }>();
   const navigate = useNavigate();
-  const { rpcUrl } = useRpcUrl();
-  const { programId } = useMultisigData();
-  const { multisigAddress, setMultisigAddress } = useMultisigAddress();
+  const { rpcUrl, connection, programId, multisigAddress } = useMultisigData();
   const { data: multisigConfig } = useMultisig();
-  const { selectSquad, addSquad } = useSquadConfig();
   const wallet = useWallet();
   const isMember = useAccess();
   const { addItem: addToBatchApproval, hasItem: isInBatchApproval, remainingSlots: remainingApprovalSlots } = useBatchApprovals();
   const { addItem: addToBatchExecute, hasItem: isInBatchExecute } = useBatchExecutes();
   const { addItem: addToBatchCancel, hasItem: isInBatchCancel } = useBatchCancels();
   const canVote = useCanVote();
+  // What the decoder below shows. A member approves that, so there is nothing to
+  // approve while it is null.
+  const [shown, setShown] = useState<DecodedTransaction | null>(null);
 
-  // Create connection with the configured RPC URL
-  const connection = useMemo(() => {
-    return new Connection(rpcUrl || 'https://rpc.testnet.x1.xyz', 'finalized');
-  }, [rpcUrl]);
-
-  const [transactionIndex, setTransactionIndex] = React.useState<bigint | null>(null);
-  const [proposal, setProposal] = React.useState<multisig.generated.Proposal | null>(null);
-  const { locked: isTimeLocked } = useTimeLockStatus(proposal);
   const multisigPda = useMemo(() => {
-    if (!multisigAddress) return null;
-    try {
-      return new PublicKey(multisigAddress);
-    } catch {
-      return null;
-    }
+    return multisigAddress ? new PublicKey(multisigAddress) : null;
   }, [multisigAddress]);
-  const [tags, setTags] = React.useState<TransactionTag[]>([]);
-  const [isConfigTransaction, setIsConfigTransaction] = React.useState<boolean>(false);
-  const [isLoading, setIsLoading] = React.useState<boolean>(true);
 
-  // Helper function to set up squad
-  const setupSquad = (multisigPubkey: PublicKey) => {
-    const squadAddr = multisigPubkey.toBase58();
-
-    // Add to saved squads if not already there and select it
-    addSquad.mutate({
-      address: squadAddr,
-      name: `Squad ${squadAddr.slice(0, 4)}...${squadAddr.slice(-4)}`,
-    });
-    selectSquad.mutate(squadAddr);
-    setMultisigAddress.mutate(squadAddr);
-
-    return multisigPubkey;
-  };
-
-  // Helper function to extract tags
-  const extractTagsForTransaction = async (multisigPubkey: PublicKey, index: bigint) => {
-    try {
-      const decoder = getDecoderInstance(connection);
-      const decoded = await decoder.decodeVaultTransaction(multisigPubkey, index, programId);
-      if (!decoded.error && decoded.instructions.length > 0) {
-        const extractedTags = extractTransactionTags(decoded);
-        setTags(extractedTags.tags);
-      }
-    } catch (err) {
-      console.debug('Failed to extract tags', err);
-    }
-  };
-
-  // Helper function to fetch proposal
-  const fetchProposal = async (multisigPubkey: PublicKey, index: bigint) => {
-    const [proposalPda] = multisig.getProposalPda({
-      multisigPda: multisigPubkey,
-      transactionIndex: index,
-      programId: programId,
-    });
-
-    try {
-      const proposalData = await multisig.accounts.Proposal.fromAccountAddress(
-        connection as any,
-        proposalPda
+  // Everything that decides what the page shows is in the key, so an answer for
+  // another squad or transaction is never used here.
+  const {
+    data: details,
+    error,
+    isPending,
+    refetch,
+  } = useQuery({
+    queryKey: [
+      'transaction-details',
+      multisigAddress,
+      transactionPda,
+      programId.toBase58(),
+      rpcUrl,
+    ],
+    enabled: !!multisigPda && !!transactionPda,
+    queryFn: async () => {
+      const loaded = await loadTransactionDetails(
+        connection,
+        transactionPda!,
+        multisigPda!,
+        programId
       );
-      setProposal(proposalData);
-    } catch (err) {
-      console.debug('No proposal found for transaction');
-    }
-  };
+      if (loaded.status !== 'found') return loaded;
+      // Batch transactions don't have tags extracted
+      const tags =
+        loaded.kind === 'batch'
+          ? []
+          : await loadTags(connection, multisigPda!, loaded.index, programId);
+      return { ...loaded, tags };
+    },
+    // Votes change, so never open the page with the status from an earlier visit.
+    gcTime: 0,
+  });
+  const { locked: isTimeLocked } = useTimeLockStatus(
+    details?.status === 'found' ? details.proposal : null
+  );
 
-  // Try to fetch as VaultTransaction
-  const tryFetchVaultTransaction = async (transactionPubkey: PublicKey): Promise<boolean> => {
-    try {
-      const vaultTx = await multisig.accounts.VaultTransaction.fromAccountAddress(
-        connection as any,
-        transactionPubkey
-      );
-      const index = BigInt(vaultTx.index.toString());
-      setTransactionIndex(index);
+  // SquadGate renders this page only for a squad in the URL.
+  if (!multisigPda || !multisigAddress) return null;
 
-      const multisigPubkey = setupSquad(vaultTx.multisig);
-      await extractTagsForTransaction(multisigPubkey, index);
-      await fetchProposal(multisigPubkey, index);
-      return true;
-    } catch {
-      return false;
-    }
-  };
-
-  // Try to fetch as ConfigTransaction
-  const tryFetchConfigTransaction = async (transactionPubkey: PublicKey): Promise<boolean> => {
-    try {
-      const configTx = await multisig.accounts.ConfigTransaction.fromAccountAddress(
-        connection as any,
-        transactionPubkey
-      );
-      const index = BigInt(configTx.index.toString());
-      setTransactionIndex(index);
-      setIsConfigTransaction(true);
-
-      const multisigPubkey = setupSquad(configTx.multisig);
-      await extractTagsForTransaction(multisigPubkey, index);
-      await fetchProposal(multisigPubkey, index);
-      return true;
-    } catch {
-      return false;
-    }
-  };
-
-  // Try to fetch as Batch
-  const tryFetchBatch = async (transactionPubkey: PublicKey): Promise<boolean> => {
-    try {
-      const batch = await multisig.accounts.Batch.fromAccountAddress(
-        connection as any,
-        transactionPubkey
-      );
-      const index = BigInt(batch.index.toString());
-      setTransactionIndex(index);
-
-      const multisigPubkey = setupSquad(batch.multisig);
-      await fetchProposal(multisigPubkey, index);
-      // Note: Batch transactions don't have tags extracted
-      return true;
-    } catch {
-      return false;
-    }
-  };
-
-  React.useEffect(() => {
-    const fetchTransactionDetails = async () => {
-      if (!transactionPda || !programId) return;
-      setIsConfigTransaction(false);
-
-      try {
-        // Try to fetch the transaction to get its index and multisig
-        const transactionPubkey = new PublicKey(transactionPda);
-
-        // Try each transaction type in order
-        const success =
-          (await tryFetchVaultTransaction(transactionPubkey)) ||
-          (await tryFetchConfigTransaction(transactionPubkey)) ||
-          (await tryFetchBatch(transactionPubkey));
-
-        if (!success) {
-          console.error('Failed to fetch transaction details: Unknown transaction type');
-        }
-      } catch (error) {
-        console.error('Error fetching transaction:', error);
-      } finally {
-        setIsLoading(false);
-      }
-    };
-
-    fetchTransactionDetails();
-  }, [transactionPda, connection, programId]);
-
-  if (isLoading) {
+  if (isPending) {
     return (
       <div className="px-3 py-4 sm:container sm:mx-auto sm:py-8">
         <div className="text-center">
@@ -207,22 +116,76 @@ export default function TransactionDetailsPage() {
     );
   }
 
-  if (!transactionPda) {
+  const backToList = (
+    <Button variant="outline" onClick={() => navigate(`/${multisigAddress}/transactions`)}>
+      Back to Transactions
+    </Button>
+  );
+  const retryOrBack = (
+    <>
+      <Button onClick={() => refetch()}>Try again</Button>
+      {backToList}
+    </>
+  );
+
+  if (!details) {
     return (
-      <div className="px-3 py-4 sm:container sm:mx-auto sm:py-8">
-        <div className="text-center">
-          <h1 className="mb-4 text-2xl font-bold text-foreground">Transaction Not Found</h1>
-          <p className="mb-4 text-muted-foreground">
-            The requested transaction could not be found.
-          </p>
-          <Button onClick={() => navigate(multisigAddress ? `/${multisigAddress}/transactions` : '/transactions')}>Back to Transactions</Button>
-        </div>
-      </div>
+      <ProblemPanel title="Could not read this transaction" actions={retryOrBack}>
+        <p>The RPC request failed, so the content and the votes are unknown.</p>
+        <p>
+          Transaction: <FullAddress>{transactionPda}</FullAddress>
+        </p>
+        {error && <p className="break-words text-xs">{error.message}</p>}
+      </ProblemPanel>
     );
   }
 
+  if (details.status === 'missing') {
+    return (
+      <ProblemPanel title="Transaction not found" actions={retryOrBack}>
+        <p>
+          No account exists at <FullAddress>{transactionPda}</FullAddress>. The transaction may have
+          been closed, or it may be on another network.
+        </p>
+      </ProblemPanel>
+    );
+  }
+
+  if (details.status === 'other-squad') {
+    return (
+      <ProblemPanel title="This transaction belongs to another squad" actions={backToList}>
+        <p>
+          The link names one squad, but the transaction in it belongs to a different one. Do not
+          trust this link.
+        </p>
+        <p>
+          Squad in the link: <FullAddress>{multisigAddress}</FullAddress>
+        </p>
+        <p>
+          Squad of the transaction: <FullAddress>{details.squad}</FullAddress>
+        </p>
+        <p>
+          Transaction: <FullAddress>{transactionPda}</FullAddress>
+        </p>
+      </ProblemPanel>
+    );
+  }
+
+  if (details.status === 'unreadable') {
+    return (
+      <ProblemPanel title="This address cannot be shown as a transaction" actions={backToList}>
+        <p>{details.reason}</p>
+        <p>
+          Address: <FullAddress>{transactionPda}</FullAddress>
+        </p>
+      </ProblemPanel>
+    );
+  }
+
+  const { index: transactionIndex, proposal, tags } = details;
+  const isConfigTransaction = details.kind === 'config';
+
   const isStale =
-    transactionIndex !== null &&
     !!multisigConfig &&
     isTransactionStale(Number(multisigConfig.staleTransactionIndex), Number(transactionIndex));
 
@@ -250,11 +213,18 @@ export default function TransactionDetailsPage() {
   const showExecute = !isStale && !hasUserTakenNegativeAction && proposalStatus === 'Approved';
   const showCancel = !hasUserTakenNegativeAction && proposalStatus === 'Approved';
 
-  const actualProgramId = programId?.toBase58() || multisig.PROGRAM_ID.toBase58();
+  const actualProgramId = programId.toBase58();
+  const unread = shown && unreadParts(shown);
+
+  const batchApprovalLabel = () => {
+    if (!canVote) return 'Batch Approval (needs Vote permission)';
+    if (isInBatchApproval(Number(transactionIndex))) return 'In Batch';
+    if (!unread) return 'Batch Approval (still loading)';
+    if (unread.length > 0) return 'Batch Approval (part of this could not be read)';
+    return 'Batch Approval';
+  };
 
   const handleAddToBatch = () => {
-    if (transactionIndex === null) return;
-
     const txIndex = Number(transactionIndex);
     const label = tags.length > 0
       ? tags.map(t => t.label).join(', ')
@@ -277,8 +247,6 @@ export default function TransactionDetailsPage() {
   };
 
   const handleAddToExecuteBatch = () => {
-    if (transactionIndex === null) return;
-
     const txIndex = Number(transactionIndex);
     const label = tags.length > 0
       ? tags.map(t => t.label).join(', ')
@@ -291,12 +259,12 @@ export default function TransactionDetailsPage() {
 
     if (added) {
       navigate(`/${multisigAddress}/transactions`);
+    } else {
+      toast.error('Batch is full');
     }
   };
 
   const handleAddToCancelBatch = () => {
-    if (transactionIndex === null || !multisigAddress) return;
-
     const txIndex = Number(transactionIndex);
     const added = addToBatchCancel({
       multisigPda: multisigAddress,
@@ -318,7 +286,7 @@ export default function TransactionDetailsPage() {
       <div className="mb-6">
         {/* Top row with back link and tags */}
         <div className="mb-4 flex items-start justify-between">
-          <Link to={multisigAddress ? `/${multisigAddress}/transactions` : '/transactions'} className="text-sm text-primary hover:underline">
+          <Link to={`/${multisigAddress}/transactions`} className="text-sm text-primary hover:underline">
             ← Back to Transactions
           </Link>
           {/* Tags on the right */}
@@ -355,14 +323,19 @@ export default function TransactionDetailsPage() {
               <span className="hidden sm:inline">{transactionPda}</span>
             </p>
           </div>
-          {transactionIndex !== null && multisigAddress && wallet.connected && isMember && (
+          {wallet.connected && isMember && (
             <div className="flex flex-wrap gap-2">
               {showApprove && (
                 <SplitButton
                   items={[{
-                    label: !canVote ? 'Batch Approval (needs Vote permission)' : hasUserApproved ? 'Already Approved' : isInBatchApproval(Number(transactionIndex)) ? 'In Batch' : 'Batch Approval',
+                    label: batchApprovalLabel(),
                     onClick: handleAddToBatch,
-                    disabled: !canVote || hasUserApproved || isInBatchApproval(Number(transactionIndex)),
+                    // One transaction approves the whole batch, with no place to ask
+                    // about a part that could not be read.
+                    disabled:
+                      !canVote ||
+                      isInBatchApproval(Number(transactionIndex)) ||
+                      unread?.length !== 0,
                   }]}
                 >
                   <ApproveButton
@@ -370,6 +343,7 @@ export default function TransactionDetailsPage() {
                     transactionIndex={Number(transactionIndex)}
                     proposalStatus={proposalStatus}
                     programId={actualProgramId}
+                    unread={unread}
                   />
                 </SplitButton>
               )}
@@ -470,17 +444,20 @@ export default function TransactionDetailsPage() {
       )}
 
       {/* Transaction Decoder */}
-      {transactionIndex !== null && multisigPda && (
-        <div className="rounded-lg border border-border bg-card">
-          <TransactionDecoder
-            connection={connection}
-            multisigPda={multisigPda}
-            transactionIndex={transactionIndex}
-            programId={programId}
-            proposalStatus={proposal ? proposalStatus : undefined}
-          />
-        </div>
-      )}
+      <div className="rounded-lg border border-border bg-card">
+        {/* A Squads batch can grow while its proposal is a draft. The status above
+            refreshes in place, so once it leaves the draft, read the contents
+            again: nobody may approve contents that this page did not show. */}
+        <TransactionDecoder
+          key={['None', 'Draft'].includes(proposalStatus) ? 'draft' : 'final'}
+          connection={connection}
+          multisigPda={multisigPda}
+          transactionIndex={transactionIndex}
+          programId={programId}
+          proposalStatus={proposal ? proposalStatus : undefined}
+          onShown={setShown}
+        />
+      </div>
     </div>
   );
 }

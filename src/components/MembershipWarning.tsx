@@ -1,14 +1,27 @@
-import { useAccess } from '@/hooks/useAccess';
+import { useSquadLookup } from '@/hooks/useServices';
 import { useWallet } from '@solana/wallet-adapter-react';
+import type { PublicKey } from '@solana/web3.js';
+import type { SquadLookup } from '@/lib/squadLookup';
+import { isMember } from '@/lib/utils';
+
+function getWarning(
+  publicKey: PublicKey | null,
+  lookup: SquadLookup | null | undefined,
+  readFailed: boolean
+): string | null {
+  if (!publicKey) return 'Connect wallet to interact';
+  // Without a lookup, the read failed, is still running, or no squad is chosen.
+  if (!lookup) return readFailed ? 'Could not read this squad' : null;
+  if (lookup.status !== 'found') return 'No squad at this address';
+  return isMember(publicKey, lookup.account.members) ? null : 'View-only (not a member)';
+}
 
 export function MembershipWarning() {
-  const isMember = useAccess();
-  const { connected } = useWallet();
+  const { data: lookup, isError } = useSquadLookup();
+  const { publicKey } = useWallet();
+  const warning = getWarning(publicKey, lookup, isError);
 
-  // Determine whether to show the warning
-  const shouldShowWarning = !(connected && isMember);
-
-  if (!shouldShowWarning) {
+  if (!warning) {
     return null;
   }
 
@@ -29,7 +42,7 @@ export function MembershipWarning() {
       </svg>
       <div className="flex-1">
         <p className="text-xs font-medium text-orange-600 dark:text-orange-400">
-          {!connected ? 'Connect wallet to interact' : 'View-only (not a member)'}
+          {warning}
         </p>
       </div>
     </div>

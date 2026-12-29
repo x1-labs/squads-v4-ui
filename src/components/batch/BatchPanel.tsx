@@ -46,7 +46,8 @@ const typeIcons: Record<string, React.ReactNode> = {
 };
 
 export function BatchPanel() {
-  const { items, removeItem, clearAll, itemCount, instructionCount } = useBatchTransactions();
+  const { items, removeItem, removeItems, clearAll, itemCount, instructionCount } =
+    useBatchTransactions();
   const { connection, programId, multisigAddress } = useMultisigData();
   const wallet = useWallet();
   const walletModal = useWalletModal();
@@ -96,7 +97,8 @@ export function BatchPanel() {
       );
 
       toast.success(proposedMessage(`Proposal created with ${itemCount} operations.`, canVote));
-      clearAll();
+      // Not clearAll: operations queued while the wallet prompt was open stay.
+      removeItems(items.map((item) => item.id));
       setMemo('');
       await queryClient.invalidateQueries({ queryKey: ['transactions'] });
       await queryClient.invalidateQueries({ queryKey: ['multisig'] });

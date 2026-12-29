@@ -2,6 +2,7 @@ import { Badge } from '@/components/ui/badge';
 import { StakeAccountInfo } from '@/lib/staking/validatorStakeUtils';
 import { useValidatorsMetadata } from '@/hooks/useValidatorMetadata';
 import { useNativeSymbol } from '@/hooks/useNativeSymbol';
+import { StakeRestriction } from './StakeRestriction';
 
 type StakeAccountDisplayProps = {
   account: StakeAccountInfo;
@@ -102,6 +103,7 @@ export function StakeAccountDisplay({ account, showBalance = true }: StakeAccoun
             </div>
           </div>
         )}
+        <StakeRestriction account={account} />
       </div>
     </div>
   );

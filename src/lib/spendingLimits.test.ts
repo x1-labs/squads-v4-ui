@@ -15,6 +15,7 @@ import {
   clockTimerDelay,
   earliestResetAt,
   decodeSplMint,
+  formatBaseUnits,
   isNativeMint,
   normalizeKeys,
   parseAddressList,
@@ -62,6 +63,23 @@ describe('parseTokenAmount', () => {
 
   test('ignores surrounding white space', () => {
     assert.deepEqual(parseTokenAmount(' 2 ', 2), { amount: 200n });
+  });
+});
+
+describe('formatBaseUnits', () => {
+  test('groups digits with commas and stays exact above 2^53', () => {
+    assert.equal(formatBaseUnits(1n), '1');
+    assert.equal(formatBaseUnits(1_000_000_000n), '1,000,000,000');
+    assert.equal(formatBaseUnits((1n << 64n) - 1n), '18,446,744,073,709,551,615');
+  });
+
+  test('wrong decimals change the base units of the same typed amount', () => {
+    const baseUnits = [6, 9].map((decimals) => {
+      const parsed = parseTokenAmount('1000', decimals);
+      assert.ok('amount' in parsed);
+      return formatBaseUnits(parsed.amount);
+    });
+    assert.deepEqual(baseUnits, ['1,000,000,000', '1,000,000,000,000']);
   });
 });
 

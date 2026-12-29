@@ -10,19 +10,25 @@ import { Skeleton } from '../ui/skeleton';
 import { Badge } from '../ui/badge';
 import { StakeAccountActions } from './StakeAccountActions';
 import { SplitButton } from '../ui/split-button';
+import { Button } from '../ui/button';
+import { useStakeOnlyAccounts } from '@/hooks/useStakeOnlyAccounts';
+import { canVaultWithdraw } from '@/lib/staking/validatorStakeUtils';
+import { RestrictedStakeSection } from './RestrictedStakeSection';
+import { StakeNotice } from './StakeNotice';
+
+/** Rows shown at first, and added by each "Show more". */
+const PAGE_SIZE = 50;
 
 export function ValidatorStakePanel() {
   const { vaultIndex } = useMultisigData();
   const nativeSymbol = useNativeSymbol();
-  const { data: stakeAccounts, isLoading } = useStakeAccounts(vaultIndex);
+  const { data: ownAccounts, isLoading, error } = useStakeAccounts(vaultIndex);
+  const { data: stakeOnly, isError: stakeOnlyFailed } = useStakeOnlyAccounts();
   const [batchDelegateOpen, setBatchDelegateOpen] = useState(false);
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
 
-  // Get unique validator addresses
-  const validatorAddresses =
-    stakeAccounts?.map((account) => account.delegatedValidator).filter((v): v is string => !!v) ||
-    [];
-
-  const { data: validatorMetadata } = useValidatorsMetadata(validatorAddresses);
+  const stakeAccounts = useMemo(() => ownAccounts?.filter(canVaultWithdraw), [ownAccounts]);
+  const lockedAccounts = ownAccounts?.filter((account) => !canVaultWithdraw(account)) ?? [];
 
   // Calculate totals
   const totals = stakeAccounts?.reduce(
@@ -44,6 +50,15 @@ export function ValidatorStakePanel() {
       return aValidator.localeCompare(bValidator);
     });
   }, [stakeAccounts]);
+
+  const visibleAccounts = sortedAccounts.slice(0, visibleCount);
+
+  // Get unique validator addresses
+  const validatorAddresses = visibleAccounts
+    .map((account) => account.delegatedValidator)
+    .filter((v): v is string => !!v);
+
+  const { data: validatorMetadata } = useValidatorsMetadata(validatorAddresses);
 
   const getStatusBadgeVariant = (
     state: string
@@ -115,6 +130,12 @@ export function ValidatorStakePanel() {
         </CardHeader>
         <CardContent>
           <div className="space-y-4">
+            {error && ownAccounts && (
+              <StakeNotice tone="amber">
+                Could not reload the stake accounts, so this list can be out of date:{' '}
+                {error.message}
+              </StakeNotice>
+            )}
             {isLoading ? (
               <div className="space-y-2">
                 <Skeleton className="h-16 w-full" />
@@ -123,7 +144,7 @@ export function ValidatorStakePanel() {
             ) : stakeAccounts && stakeAccounts.length > 0 ? (
               <div className="space-y-2">
                 <h3 className="mb-3 text-sm font-medium text-muted-foreground">Stake Accounts</h3>
-                {sortedAccounts.map((account) => (
+                {visibleAccounts.map((account) => (
                   <div
                     key={account.address}
                     className={`space-y-3 rounded-lg p-3 transition-colors ${
@@ -309,14 +330,51 @@ export function ValidatorStakePanel() {
                     </div>
                   </div>
                 ))}
+                {sortedAccounts.length > visibleCount && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="w-full"
+                    onClick={() => setVisibleCount((count) => count + PAGE_SIZE)}
+                  >
+                    Show more ({sortedAccounts.length - visibleCount} left)
+                  </Button>
+                )}
               </div>
-            ) : (
+            ) : !ownAccounts ? (
+              <StakeNotice tone="red">
+                Could not load the stake accounts of this vault
+                {error ? `: ${error.message}` : ', because the squad could not be read.'}
+              </StakeNotice>
+            ) : lockedAccounts.length > 0 ? null : (
               <div className="py-8 text-center">
                 <p className="text-sm text-muted-foreground">No stake accounts found</p>
                 <p className="mt-2 text-xs text-muted-foreground">
                   Create a stake account by delegating {nativeSymbol} to a validator
                 </p>
               </div>
+            )}
+            {lockedAccounts.length > 0 && (
+              <RestrictedStakeSection
+                title="Locked Stake"
+                description="This stake belongs to the vault, but it can't be withdrawn until the lockup ends. It is not counted in the totals above."
+                accounts={lockedAccounts}
+                vaultIndex={vaultIndex}
+              />
+            )}
+            {stakeOnly && stakeOnly.total > 0 && (
+              <RestrictedStakeSection
+                title="Stake Owned by Others"
+                description="The vault can delegate and unstake these accounts, but another key owns the funds. They are not counted in the totals above. Anyone can create an account like this."
+                accounts={stakeOnly.accounts}
+                total={stakeOnly.total}
+                vaultIndex={vaultIndex}
+              />
+            )}
+            {stakeOnlyFailed && (
+              <p className="text-xs text-muted-foreground">
+                Could not check for stake that the vault can delegate but does not own.
+              </p>
             )}
           </div>
         </CardContent>

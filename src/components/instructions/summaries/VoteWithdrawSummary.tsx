@@ -7,17 +7,15 @@ import { useNativeSymbol } from '@/hooks/useNativeSymbol';
 
 export const VoteWithdrawSummary: React.FC<InstructionSummaryProps> = ({ instruction }) => {
   const nativeSymbol = useNativeSymbol();
-  const info = instruction.data as any;
+  const info = instruction.args;
 
-  if (!info) {
+  if (info.lamports === undefined) {
     return (
       <div className="flex items-center gap-2">
-        <span>Withdraw from vote account</span>
+        <span>Withdraw from vote account. The amount could not be read.</span>
       </div>
     );
   }
-
-  const amount = info.lamports || 0;
 
   return (
     <div className="space-y-2 text-sm">
@@ -25,7 +23,7 @@ export const VoteWithdrawSummary: React.FC<InstructionSummaryProps> = ({ instruc
       <div className="space-y-1.5">
         <div className="grid grid-cols-[80px,1fr] gap-2">
           <span className="text-muted-foreground">Amount:</span>
-          <span className="font-medium">{formatNativeAmount(amount, nativeSymbol)}</span>
+          <span className="font-medium">{formatNativeAmount(info.lamports, nativeSymbol)}</span>
         </div>
         {info.voteAccount && <AddressWithButtons address={info.voteAccount} label="From" />}
         {info.destination && <AddressWithButtons address={info.destination} label="To" />}

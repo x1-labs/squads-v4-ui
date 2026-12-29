@@ -1,12 +1,39 @@
 import { Connection, PublicKey } from '@solana/web3.js';
 import * as multisig from '@sqds/multisig';
 import { BorshInstructionCoder } from '@coral-xyz/anchor';
+import { checkAnchorData } from '../idls/anchorData';
 import { idlManager } from '../idls/idlManager';
 import { IdlFormat, isAnchorCompatible } from '../idls/idlFormats';
 import { InstructionData } from './instructionTypes';
+import { decodeNative } from './native/decode';
+import { COMPUTE_BUDGET_PROGRAM } from './native/computeBudget';
+import { LOADER_PROGRAM } from './native/loader';
+import { STAKE_PROGRAM } from './native/stake';
+import { SYSTEM_PROGRAM } from './native/system';
+import { TOKEN_2022_PROGRAM, TOKEN_PROGRAM, tokenAccountName } from './native/token';
+import { VOTE_PROGRAM } from './native/vote';
 import { formatInstructionTitle } from '../utils/instructionFormatters';
 import { getNativeSymbol } from '../network';
-import { decodeConfigAction } from './configAction';
+import { loadSquadsTransaction } from '../squadsAccounts';
+import { MAX_BATCH_TRANSACTIONS, loadBatchTransactions } from './batchTransactions';
+import { decodeConfigAction, isUnreadAction } from './configAction';
+import { accountAt, loadLookupTables, resolveMessageAccounts } from './messageAccounts';
+import type { LookupTable, MessageAccount, VaultMessage } from './messageAccounts';
+
+const NOT_DECODED =
+  'This app could not decode this instruction, so it cannot say what it does. Check the program, the accounts and the raw data before you approve.';
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** Warning for data that goes on after the last argument that the IDL has. */
+function unreadBytesWarning(count: number): string[] {
+  if (count === 0) return [];
+  return [
+    `The data has ${count} more bytes after the arguments that this app knows. The program may use them, so check the raw data.`,
+  ];
+}
 
 export interface DecodedInstruction {
   programId: string;
@@ -20,9 +47,24 @@ export interface DecodedInstruction {
     pubkey: string;
     isSigner: boolean;
     isWritable: boolean;
+    /** The address could not be read, and `pubkey` is text that says so. */
+    isUnresolved?: boolean;
   }>;
   args: Record<string, any>;
+  /** All of the instruction data, as hex. */
   rawData?: string;
+  /** Set on the instructions of a batch: the transaction of the batch they belong to. */
+  batchTransaction?: { number: number; size: number; isExecuted: boolean };
+  /**
+   * What an approver must know that the decoded fields do not show, such as an
+   * address or argument that could not be read. Shown even when collapsed.
+   */
+  warnings?: string[];
+  /**
+   * The app could not read all of this instruction: its program, an address or a
+   * part of its data. Not set for warnings about something that it did read.
+   */
+  isPartlyUnread?: boolean;
 }
 
 export interface DecodedTransaction {
@@ -192,51 +234,27 @@ export class SimpleDecoder {
         programId,
       });
 
-      // Try to fetch as VaultTransaction
-      try {
-        const vaultTx = await multisig.accounts.VaultTransaction.fromAccountAddress(
-          this.connection as any,
-          transactionPda
-        );
-
-        // VaultTransactionMessage is a structured object, not a raw buffer
-        if (vaultTx.message) {
-          // Decode the structured message
-          return this.decodeVaultTransactionMessage(vaultTx.message);
-        }
-
+      const transaction = await loadSquadsTransaction(this.connection, transactionPda, programId);
+      if (!transaction) {
         return {
           instructions: [],
           signers: [],
-          error: 'No message found in vault transaction',
+          error: 'This transaction does not exist on chain. Its account may be closed already.',
         };
-      } catch (vaultError) {
-        console.log('Failed to fetch as VaultTransaction:', vaultError);
-        // Try config transaction
-        try {
-          const configTx = await multisig.accounts.ConfigTransaction.fromAccountAddress(
-            this.connection as any,
-            transactionPda
+      }
+
+      switch (transaction.kind) {
+        case 'vault':
+          return await this.decodeVaultTransactionMessage(transaction.account.message);
+        case 'config':
+          return this.decodeConfigTransaction(transaction.account, transactionIndex, programId);
+        case 'batch':
+          return await this.decodeBatchTransaction(
+            transaction.account,
+            multisigPda,
+            transactionIndex,
+            programId
           );
-
-          return this.decodeConfigTransaction(configTx, transactionIndex, programId);
-        } catch {
-          // Try batch transaction
-          try {
-            const batch = await multisig.accounts.Batch.fromAccountAddress(
-              this.connection as any,
-              transactionPda
-            );
-
-            return this.decodeBatchTransaction(batch, transactionIndex, programId);
-          } catch (error) {
-            return {
-              instructions: [],
-              signers: [],
-              error: `Failed to fetch transaction: ${error}`,
-            };
-          }
-        }
       }
     } catch (error) {
       console.error('Error decoding transaction:', error);
@@ -249,120 +267,16 @@ export class SimpleDecoder {
   }
 
   /**
-   * Decode a structured VaultTransactionMessage
+   * Decode the message of a vault transaction, stored on chain or not yet sent.
+   * Loads the lookup tables that the message uses.
    */
-  private decodeVaultTransactionMessage(message: any): DecodedTransaction {
+  public async decodeVaultTransactionMessage(message: VaultMessage): Promise<DecodedTransaction> {
     try {
-      const instructions: DecodedInstruction[] = [];
-
-      // Parse each instruction from the structured message
-      if (message.instructions && Array.isArray(message.instructions)) {
-        for (const compiledIx of message.instructions) {
-          // Get the program ID from account keys - handle various formats
-          const programIdKey = message.accountKeys[compiledIx.programIdIndex];
-          let programId: PublicKey;
-          if (programIdKey instanceof PublicKey) {
-            programId = programIdKey;
-          } else if (typeof programIdKey === 'string') {
-            programId = new PublicKey(programIdKey);
-          } else if (programIdKey && typeof programIdKey === 'object') {
-            // Handle object with _bn or other properties
-            programId = new PublicKey(programIdKey);
-          } else {
-            console.warn('Unknown program ID format:', programIdKey);
-            programId = PublicKey.default;
-          }
-
-          // Get account keys for this instruction
-          // accountIndexes is a Uint8Array, need to convert to array
-          const indexArray = compiledIx.accountIndexes
-            ? Array.from(compiledIx.accountIndexes)
-            : compiledIx.accountKeyIndexes || [];
-
-          const accountKeys = indexArray.map((index: number) => {
-            const pubkey = message.accountKeys[index];
-            if (!pubkey) {
-              console.warn(
-                `No account key at index ${index}, total keys: ${message.accountKeys?.length}`
-              );
-              return {
-                pubkey: PublicKey.default,
-                isSigner: false,
-                isWritable: false,
-              };
-            }
-            // Ensure pubkey is a PublicKey object - handle various formats
-            let publicKey: PublicKey;
-            if (pubkey instanceof PublicKey) {
-              publicKey = pubkey;
-            } else if (typeof pubkey === 'string') {
-              publicKey = new PublicKey(pubkey);
-            } else if (pubkey && typeof pubkey === 'object') {
-              // Handle object with _bn or other properties
-              publicKey = new PublicKey(pubkey);
-            } else {
-              console.warn('Unknown pubkey format at index', index, ':', pubkey);
-              publicKey = PublicKey.default;
-            }
-            return {
-              pubkey: publicKey,
-              isSigner: index < message.numSigners,
-              isWritable:
-                index < message.numWritableSigners ||
-                (index >= message.numSigners &&
-                  index < message.numSigners + message.numWritableNonSigners),
-            };
-          });
-
-          // Parse the instruction
-          const instructionData = Buffer.from(compiledIx.data);
-          const decoded = this.parseInstruction(programId, instructionData, accountKeys);
-
-          instructions.push(decoded);
-        }
-      }
-
-      // Get signers - ensure they are PublicKey instances
-      const signers =
-        message.accountKeys?.slice(0, message.numSigners)?.map((key: any) => {
-          if (!key) return 'Unknown';
-          if (key instanceof PublicKey) {
-            return key.toBase58();
-          } else if (typeof key === 'string') {
-            return key; // Already a base58 string
-          } else if (key && typeof key === 'object') {
-            try {
-              return new PublicKey(key).toBase58();
-            } catch (e) {
-              console.warn('Failed to convert signer to PublicKey:', key);
-              return 'Unknown';
-            }
-          }
-          return 'Unknown';
-        }) || [];
-
-      // Get fee payer - ensure it's a PublicKey instance
-      let feePayer: string | undefined = undefined;
-      if (message.accountKeys?.[0]) {
-        const firstKey = message.accountKeys[0];
-        if (firstKey instanceof PublicKey) {
-          feePayer = firstKey.toBase58();
-        } else if (typeof firstKey === 'string') {
-          feePayer = firstKey; // Already a base58 string
-        } else if (firstKey && typeof firstKey === 'object') {
-          try {
-            feePayer = new PublicKey(firstKey).toBase58();
-          } catch (e) {
-            console.warn('Failed to convert fee payer to PublicKey:', firstKey);
-            feePayer = 'Unknown';
-          }
-        }
-      }
-
+      const tables = await loadLookupTables(this.connection, [message]);
       return {
-        instructions,
-        signers,
-        feePayer,
+        instructions: this.decodeMessageInstructions(message, tables),
+        signers: message.accountKeys.slice(0, message.numSigners).map((key) => key.toBase58()),
+        feePayer: message.accountKeys[0]?.toBase58(),
       };
     } catch (error) {
       console.error('Error decoding vault transaction message:', error);
@@ -372,6 +286,76 @@ export class SimpleDecoder {
         error: 'Failed to decode vault transaction message',
       };
     }
+  }
+
+  private decodeMessageInstructions(
+    message: VaultMessage,
+    tables: Map<string, LookupTable>
+  ): DecodedInstruction[] {
+    const accounts = resolveMessageAccounts(message, tables);
+    return message.instructions.map((instruction) =>
+      this.decodeCompiledInstruction(
+        accountAt(accounts, instruction.programIdIndex),
+        Buffer.from(instruction.data),
+        Array.from(instruction.accountIndexes, (index) => accountAt(accounts, index))
+      )
+    );
+  }
+
+  /**
+   * Decode one instruction and add the warnings that do not depend on its program.
+   * Never throws, so that one bad instruction cannot hide the others.
+   */
+  private decodeCompiledInstruction(
+    program: MessageAccount,
+    data: Buffer,
+    accounts: MessageAccount[]
+  ): DecodedInstruction {
+    const warnings: string[] = [];
+    let decoded: DecodedInstruction;
+
+    if (program.unresolved) {
+      warnings.push(`This app could not read which program this calls. ${program.unresolved}`);
+      decoded = this.basicInstructionParse(program.pubkey, data, accounts);
+    } else {
+      try {
+        decoded = this.parseInstruction(program.pubkey, data, accounts);
+      } catch (error) {
+        console.warn(`Failed to parse an instruction of ${program.pubkey}:`, error);
+        decoded = this.basicInstructionParse(program.pubkey, data, accounts);
+      }
+    }
+
+    // One warning per reason, with the numbers that the accounts table shows
+    const unresolved = new Map<string, string[]>();
+    accounts.forEach((account, i) => {
+      if (!account.unresolved) return;
+      unresolved.set(account.unresolved, [
+        ...(unresolved.get(account.unresolved) ?? []),
+        `#${i + 1}`,
+      ]);
+    });
+    for (const [reason, numbers] of unresolved) {
+      warnings.push(
+        `This app could not read the address of account ${numbers.join(', ')}. ${reason}`
+      );
+    }
+
+    warnings.push(...(decoded.warnings ?? []));
+    // The parsers of the native programs give an unknown instruction such a name
+    const isUnknown = /^unknown/i.test(decoded.instructionName);
+    if (!decoded.warnings?.length && isUnknown) warnings.push(NOT_DECODED);
+
+    return {
+      ...decoded,
+      accounts: decoded.accounts.map((account, i) =>
+        accounts[i]?.unresolved ? { ...account, isUnresolved: true } : account
+      ),
+      rawData: data.toString('hex'),
+      warnings: warnings.length > 0 ? [...new Set(warnings)] : undefined,
+      isPartlyUnread:
+        decoded.isPartlyUnread || !!program.unresolved || unresolved.size > 0 || isUnknown,
+    };
   }
 
   /**
@@ -391,6 +375,7 @@ export class SimpleDecoder {
 
     // Get the IDL entry to check format
     const idlEntry = idlManager.getIdl(programIdStr);
+    let failure: string | undefined;
 
     // Try Kinobi parser for Kinobi-format IDLs
     if (idlEntry?.format === IdlFormat.KINOBI && idlEntry.parser) {
@@ -414,11 +399,13 @@ export class SimpleDecoder {
               isWritable: key.isWritable,
             })),
             args: decoded.data || {},
-            rawData: data.toString('hex').slice(0, 100),
+            warnings: unreadBytesWarning(decoded.unreadBytes),
+            isPartlyUnread: decoded.unreadBytes > 0,
           };
         }
       } catch (error) {
         console.warn(`Kinobi parser failed for ${programIdStr}:`, error);
+        failure = errorMessage(error);
       }
     }
 
@@ -428,7 +415,9 @@ export class SimpleDecoder {
 
       if (coder) {
         try {
-          const decoded = coder.decode(data);
+          // The coder trusts every length in the data, so check them first
+          const checked = checkAnchorData(idlEntry.idl, data);
+          const decoded = checked && coder.decode(data);
 
           if (decoded) {
             // Get the IDL to map account names
@@ -456,17 +445,19 @@ export class SimpleDecoder {
                 isWritable: key.isWritable,
               })),
               args: decoded.data || {},
-              rawData: data.toString('hex').slice(0, 100),
+              warnings: unreadBytesWarning(checked.unreadBytes),
+              isPartlyUnread: checked.unreadBytes > 0,
             };
           }
         } catch (error) {
           console.warn(`BorshInstructionCoder failed for ${programIdStr}:`, error);
+          failure = errorMessage(error);
         }
       }
     }
 
     // Fallback to basic parsing
-    return this.basicInstructionParse(programId, data, accountKeys);
+    return this.basicInstructionParse(programId, data, accountKeys, failure);
   }
 
   /**
@@ -502,6 +493,7 @@ export class SimpleDecoder {
 
     // Check if we have a Kinobi parser for this known program
     const idlEntry = idlManager.getIdl(programIdStr);
+    let failure: string | undefined;
     if (idlEntry?.format === IdlFormat.KINOBI && idlEntry.parser) {
       try {
         const decoded = idlEntry.parser.decodeInstruction(data);
@@ -551,7 +543,8 @@ export class SimpleDecoder {
               isWritable: key.isWritable,
             })),
             args: decoded.data || {},
-            rawData: data.toString('hex').slice(0, 100),
+            warnings: unreadBytesWarning(decoded.unreadBytes),
+            isPartlyUnread: decoded.unreadBytes > 0,
           };
         }
       } catch (error) {
@@ -559,6 +552,7 @@ export class SimpleDecoder {
           `Kinobi parser failed for known program ${programIdStr}, falling back to hardcoded parsing:`,
           error
         );
+        failure = errorMessage(error);
       }
     }
 
@@ -572,7 +566,20 @@ export class SimpleDecoder {
       programIdStr === 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA' ||
       programIdStr === 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb'
     ) {
-      return this.parseTokenInstruction(programIdStr, data, accountKeys);
+      const decoded = this.parseTokenInstruction(programIdStr, data, accountKeys);
+      // The IDL lacks the newer Token-2022 values, which the parser above may know
+      const isKnownValue =
+        failure?.includes('unknown value') &&
+        !Object.values(decoded.args).some((value) => /^unknown/i.test(String(value)));
+      if (!failure || isKnownValue || decoded.warnings?.length) return decoded;
+      return {
+        ...decoded,
+        warnings: [
+          ...(decoded.warnings ?? []),
+          `This app could not read all of the arguments (${failure}), so the values below can be wrong. Check the raw data.`,
+        ],
+        isPartlyUnread: true,
+      };
     }
 
     // Memo Programs
@@ -624,175 +631,7 @@ export class SimpleDecoder {
     data: Buffer,
     accountKeys: Array<{ pubkey: PublicKey; isSigner: boolean; isWritable: boolean }>
   ): DecodedInstruction {
-    const instructionType = data[0];
-    let instructionName = 'Unknown Vote Instruction';
-    let args: any = {};
-
-    switch (instructionType) {
-      case 0: // InitializeAccount
-        instructionName = 'Initialize Account';
-        break;
-      case 1: // Authorize
-        instructionName = 'Authorize';
-        if (data.length >= 37) {
-          try {
-            // The format for Authorize is:
-            // [1 byte discriminator][32 bytes new_authority][1 byte vote_authorize_type]
-            // But looking at the raw data: 01 00000018628ec0861cf21d790fd61633a7d4a5c780c538abf72fe6018cf33cfdb954bc 01 000000
-            // There seems to be padding at the beginning after the discriminator
-            // [01] = discriminator
-            // [00 00 00] = padding (3 bytes)
-            // [32 bytes] = new authority pubkey
-            // [01] = vote authorize type (1 = Voter, 0 = Withdrawer based on actual data)
-            // [00 00 00] = more padding
-            const newAuthority = new PublicKey(data.slice(4, 36));
-            const voteAuthorizeType = data[36];
-            // Reversed order - 1 = Voter, 0 = Withdrawer
-            const authorizeTypes = ['Withdrawer', 'Voter'];
-            args = {
-              newAuthority: newAuthority.toBase58(),
-              authorityType: authorizeTypes[voteAuthorizeType] || 'Unknown',
-              voteAccount: accountKeys[0]?.pubkey?.toBase58(),
-              authority: accountKeys[2]?.pubkey?.toBase58(),
-            };
-          } catch (e) {
-            console.error('Error parsing Vote Authorize instruction:', e);
-          }
-        }
-        break;
-      case 2: // Vote
-        instructionName = 'Vote';
-        break;
-      case 3: // Withdraw
-        instructionName = 'Withdraw';
-        if (data.length >= 9) {
-          try {
-            // The SDK generates a 12-byte format: [discriminator(1)] + [padding(4)] + [lamports(8)]
-            // Older format might be 9-byte: [discriminator(1)] + [lamports(8)]
-            let lamports: bigint;
-            if (data.length === 12) {
-              // SDK format with padding
-              lamports = data.readBigUInt64LE(4);
-            } else {
-              // Direct format without padding
-              lamports = data.readBigUInt64LE(1);
-            }
-            args = {
-              lamports: lamports.toString(),
-              voteAccount: accountKeys[0]?.pubkey?.toBase58(),
-              destination: accountKeys[1]?.pubkey?.toBase58(),
-              withdrawAuthority: accountKeys[2]?.pubkey?.toBase58(),
-            };
-          } catch (e) {
-            console.error('Error parsing Vote Withdraw instruction:', e);
-          }
-        }
-        break;
-      case 4: // UpdateValidatorIdentity
-        instructionName = 'Update Validator Identity';
-        break;
-      case 5: // UpdateCommission
-        instructionName = 'Update Commission';
-        if (data.length >= 5) {
-          try {
-            // Based on actual raw data "0500000011":
-            // [05] = discriminator (5 for UpdateCommission)
-            // [00][00][00] = padding (3 bytes)
-            // [11] = commission (0x11 = 17 in decimal)
-            // So the format is: [discriminator][padding][commission]
-            const commission = data[4];
-            args = {
-              commission,
-              voteAccount: accountKeys[0]?.pubkey?.toBase58(),
-              withdrawAuthority: accountKeys[1]?.pubkey?.toBase58(),
-            };
-          } catch (e) {
-            console.error('Error parsing UpdateCommission instruction:', e);
-          }
-        }
-        break;
-      case 6: // VoteSwitch
-        instructionName = 'Vote Switch';
-        break;
-      case 7: // AuthorizeChecked
-        instructionName = 'Authorize Checked';
-        break;
-      case 8: // UpdateVoteState
-        instructionName = 'Update Vote State';
-        break;
-      case 9: // UpdateVoteStateSwitch
-        instructionName = 'Update Vote State Switch';
-        break;
-      case 10: // AuthorizeWithSeed
-        instructionName = 'Authorize With Seed';
-        break;
-      case 11: // AuthorizeCheckedWithSeed
-        instructionName = 'Authorize Checked With Seed';
-        break;
-      case 12: // CompactUpdateVoteState
-        instructionName = 'Compact Update Vote State';
-        break;
-      case 13: // CompactUpdateVoteStateSwitch
-        instructionName = 'Compact Update Vote State Switch';
-        break;
-    }
-
-    // Map account names based on instruction type
-    const accountNames = this.getVoteAccountNames(instructionType);
-
-    // Return proper name format for registry matching
-    let registryInstructionName = instructionName;
-    if (instructionType === 5) {
-      registryInstructionName = 'updateCommission';
-    } else if (instructionType === 3) {
-      registryInstructionName = 'withdraw';
-    } else if (instructionType === 1) {
-      registryInstructionName = 'authorize';
-    }
-
-    return {
-      programId: 'Vote111111111111111111111111111111111111111',
-      programName: 'Vote Program',
-      instructionName: registryInstructionName,
-      instructionTitle: instructionName,
-      data: args, // Pass args as data for summary components
-      accounts: accountKeys.map((key, i) => ({
-        name: accountNames[i] || `Account ${i}`,
-        pubkey: key.pubkey ? key.pubkey.toBase58() : 'Unknown',
-        isSigner: key.isSigner || false,
-        isWritable: key.isWritable || false,
-      })),
-      args,
-      rawData: data.toString('hex').slice(0, 100),
-    };
-  }
-
-  /**
-   * Get account names for vote instructions
-   */
-  private getVoteAccountNames(instructionType: number): string[] {
-    switch (instructionType) {
-      case 0: // InitializeAccount
-        return ['Vote Account', 'Rent Sysvar', 'Clock Sysvar', 'Node Account'];
-      case 1: // Authorize
-        return ['Vote Account', 'Clock Sysvar', 'Authority', 'New Authority'];
-      case 2: // Vote
-        return ['Vote Account', 'Slot Hashes Sysvar', 'Clock Sysvar', 'Authority'];
-      case 3: // Withdraw
-        return ['Vote Account', 'Destination', 'Withdraw Authority'];
-      case 4: // UpdateValidatorIdentity
-        return ['Vote Account', 'New Validator Identity', 'Withdraw Authority'];
-      case 5: // UpdateCommission
-        return ['Vote Account', 'Withdraw Authority'];
-      case 6: // VoteSwitch
-        return ['Vote Account', 'Vote Switch', 'Clock Sysvar', 'Authority'];
-      case 7: // AuthorizeChecked
-        return ['Vote Account', 'Clock Sysvar', 'Authority', 'New Authority'];
-      case 10: // AuthorizeWithSeed
-        return ['Vote Account', 'Clock Sysvar', 'Base Account', 'New Authority'];
-      default:
-        return [];
-    }
+    return decodeNative(VOTE_PROGRAM, data, accountKeys);
   }
 
   /**
@@ -802,287 +641,7 @@ export class SimpleDecoder {
     data: Buffer,
     accountKeys: Array<{ pubkey: PublicKey; isSigner: boolean; isWritable: boolean }>
   ): DecodedInstruction {
-    const instructionType = data.readUInt32LE(0);
-    let instructionName = 'Unknown Stake Instruction';
-    let args: any = {};
-
-    switch (instructionType) {
-      case 0: // Initialize
-        instructionName = 'Initialize';
-        if (data.length >= 112) {
-          try {
-            // Read Authorized struct
-            const stakerPubkey = new PublicKey(data.slice(4, 36));
-            const withdrawerPubkey = new PublicKey(data.slice(36, 68));
-
-            // Read Lockup struct
-            const unixTimestamp = data.readBigInt64LE(68);
-            const epoch = data.readBigUInt64LE(76);
-            const custodian = new PublicKey(data.slice(84, 116));
-
-            args = {
-              authorized: {
-                staker: stakerPubkey.toBase58(),
-                withdrawer: withdrawerPubkey.toBase58(),
-              },
-              lockup: {
-                unixTimestamp: unixTimestamp.toString(),
-                epoch: epoch.toString(),
-                custodian: custodian.equals(PublicKey.default) ? null : custodian.toBase58(),
-              },
-            };
-          } catch (e) {
-            console.error('Error parsing Initialize instruction:', e);
-          }
-        }
-        break;
-
-      case 1: // Authorize
-        instructionName = 'Authorize';
-        if (data.length >= 37) {
-          try {
-            const newAuthorityPubkey = new PublicKey(data.slice(4, 36));
-            const authorizeType = data[36];
-            const authorizeTypes = ['Staker', 'Withdrawer'];
-
-            args = {
-              newAuthority: newAuthorityPubkey.toBase58(),
-              authorizeType: authorizeTypes[authorizeType] || 'Unknown',
-            };
-          } catch (e) {
-            console.error('Error parsing Authorize instruction:', e);
-          }
-        }
-        break;
-
-      case 2: // DelegateStake
-        instructionName = 'Delegate Stake';
-        // The delegate instruction doesn't have amount in data, but we can show the accounts
-        // Account 0: Stake account being delegated
-        // Account 1: Vote account (validator)
-        // Account 2-6: Various required accounts
-        if (accountKeys.length >= 2) {
-          args = {
-            stakeAccount: accountKeys[0]?.pubkey.toBase58(),
-            voteAccount: accountKeys[1]?.pubkey.toBase58(),
-            note: 'Amount is determined by the stake account balance',
-          };
-        }
-        break;
-
-      case 3: // Split
-        instructionName = 'Split';
-        if (data.length >= 12) {
-          try {
-            const lamports = data.readBigUInt64LE(4);
-            args = {
-              lamports: lamports.toString(),
-            };
-          } catch (e) {
-            console.error('Error parsing Split instruction:', e);
-          }
-        }
-        break;
-
-      case 4: // Withdraw
-        instructionName = 'Withdraw';
-        if (data.length >= 12) {
-          try {
-            const lamports = data.readBigUInt64LE(4);
-            args = {
-              lamports: lamports.toString(),
-            };
-          } catch (e) {
-            console.error('Error parsing Withdraw instruction:', e);
-          }
-        }
-        break;
-
-      case 5: // Deactivate
-        instructionName = 'Deactivate';
-        // Account 0: Stake account being deactivated
-        if (accountKeys.length >= 1) {
-          args = {
-            stakeAccount: accountKeys[0]?.pubkey.toBase58(),
-          };
-        }
-        break;
-
-      case 6: // SetLockup
-        instructionName = 'Set Lockup';
-        if (data.length >= 117) {
-          try {
-            // Read optional unix timestamp (1 byte flag + 8 bytes value)
-            let offset = 4;
-            let unixTimestamp = null;
-            if (data[offset] === 1) {
-              unixTimestamp = data.readBigInt64LE(offset + 1).toString();
-              offset += 9;
-            } else {
-              offset += 1;
-            }
-
-            // Read optional epoch (1 byte flag + 8 bytes value)
-            let epoch = null;
-            if (data[offset] === 1) {
-              epoch = data.readBigUInt64LE(offset + 1).toString();
-              offset += 9;
-            } else {
-              offset += 1;
-            }
-
-            // Read optional custodian (1 byte flag + 32 bytes pubkey)
-            let custodian = null;
-            if (data[offset] === 1) {
-              custodian = new PublicKey(data.slice(offset + 1, offset + 33)).toBase58();
-            }
-
-            args = {
-              lockup: {
-                unixTimestamp,
-                epoch,
-                custodian,
-              },
-            };
-          } catch (e) {
-            console.error('Error parsing SetLockup instruction:', e);
-          }
-        }
-        break;
-
-      case 7: // Merge
-        instructionName = 'Merge';
-        // No additional data for merge
-        break;
-
-      case 8: // AuthorizeWithSeed
-        instructionName = 'Authorize With Seed';
-        if (data.length >= 37) {
-          try {
-            const newAuthorityPubkey = new PublicKey(data.slice(4, 36));
-            const authorizeType = data[36];
-            const authorizeTypes = ['Staker', 'Withdrawer'];
-            // The seed string follows but is variable length
-
-            args = {
-              newAuthority: newAuthorityPubkey.toBase58(),
-              authorizeType: authorizeTypes[authorizeType] || 'Unknown',
-            };
-          } catch (e) {
-            console.error('Error parsing AuthorizeWithSeed instruction:', e);
-          }
-        }
-        break;
-
-      case 9: // InitializeChecked
-        instructionName = 'Initialize Checked';
-        // Similar to Initialize but with additional checks
-        break;
-
-      case 10: // AuthorizeChecked
-        instructionName = 'Authorize Checked';
-        if (data.length >= 5) {
-          try {
-            const authorizeType = data[4];
-            const authorizeTypes = ['Staker', 'Withdrawer'];
-
-            args = {
-              authorizeType: authorizeTypes[authorizeType] || 'Unknown',
-            };
-          } catch (e) {
-            console.error('Error parsing AuthorizeChecked instruction:', e);
-          }
-        }
-        break;
-
-      case 11: // AuthorizeCheckedWithSeed
-        instructionName = 'Authorize Checked With Seed';
-        if (data.length >= 5) {
-          try {
-            const authorizeType = data[4];
-            const authorizeTypes = ['Staker', 'Withdrawer'];
-
-            args = {
-              authorizeType: authorizeTypes[authorizeType] || 'Unknown',
-            };
-          } catch (e) {
-            console.error('Error parsing AuthorizeCheckedWithSeed instruction:', e);
-          }
-        }
-        break;
-
-      case 12: // SetLockupChecked
-        instructionName = 'Set Lockup Checked';
-        // Similar to SetLockup but with additional checks
-        break;
-    }
-
-    // Map account names based on instruction type
-    const accountNames = this.getStakeAccountNames(instructionType);
-
-    return {
-      programId: 'Stake11111111111111111111111111111111111111',
-      programName: 'Stake Program',
-      instructionName,
-      instructionTitle: instructionName,
-      accounts: accountKeys.map((key, i) => ({
-        name: accountNames[i] || `Account ${i}`,
-        pubkey: key.pubkey ? key.pubkey.toBase58() : 'Unknown',
-        isSigner: key.isSigner || false,
-        isWritable: key.isWritable || false,
-      })),
-      args,
-      rawData: data.toString('hex').slice(0, 100),
-    };
-  }
-
-  /**
-   * Get account names for stake instructions
-   */
-  private getStakeAccountNames(instructionType: number): string[] {
-    switch (instructionType) {
-      case 0: // Initialize
-        return ['Stake Account', 'Rent Sysvar'];
-      case 1: // Authorize
-        return ['Stake Account', 'Clock Sysvar', 'Authority', 'New Authority'];
-      case 2: // DelegateStake
-        return [
-          'Stake Account',
-          'Vote Account',
-          'Clock Sysvar',
-          'Stake History Sysvar',
-          'Config Account',
-          'Authority',
-        ];
-      case 3: // Split
-        return ['Stake Account', 'New Stake Account', 'Authority'];
-      case 4: // Withdraw
-        return ['Stake Account', 'Recipient', 'Clock Sysvar', 'Stake History Sysvar', 'Withdrawer'];
-      case 5: // Deactivate
-        return ['Stake Account', 'Clock Sysvar', 'Authority'];
-      case 6: // SetLockup
-        return ['Stake Account', 'Custodian'];
-      case 7: // Merge
-        return [
-          'Destination Stake',
-          'Source Stake',
-          'Clock Sysvar',
-          'Stake History Sysvar',
-          'Authority',
-        ];
-      case 8: // AuthorizeWithSeed
-        return ['Stake Account', 'Authority Base', 'Clock Sysvar', 'New Authority'];
-      case 9: // InitializeChecked
-        return ['Stake Account', 'Rent Sysvar', 'Staker', 'Withdrawer'];
-      case 10: // AuthorizeChecked
-        return ['Stake Account', 'Clock Sysvar', 'Authority', 'New Authority'];
-      case 11: // AuthorizeCheckedWithSeed
-        return ['Stake Account', 'Authority Base', 'Clock Sysvar', 'New Authority'];
-      case 12: // SetLockupChecked
-        return ['Stake Account', 'Custodian', 'New Custodian'];
-      default:
-        return [];
-    }
+    return decodeNative(STAKE_PROGRAM, data, accountKeys);
   }
 
   /**
@@ -1092,149 +651,18 @@ export class SimpleDecoder {
     data: Buffer,
     accountKeys: Array<{ pubkey: PublicKey; isSigner: boolean; isWritable: boolean }>
   ): DecodedInstruction {
-    const instructionType = data.readUInt32LE(0);
-    let instructionName = 'Unknown BPF Loader Instruction';
-    let args: any = {};
-    let instructionData: InstructionData | undefined;
-
-    // BPF Upgradeable Loader instruction types:
-    // 0: InitializeBuffer
-    // 1: Write
-    // 2: DeployWithMaxDataLen
-    // 3: Upgrade
-    // 4: SetAuthority
-    // 5: Close
-    // 6: ExtendProgram
-    // 7: SetAuthorityChecked
-
-    switch (instructionType) {
-      case 0: // InitializeBuffer
-        instructionName = 'Initialize Buffer';
-        break;
-
-      case 1: // Write
-        instructionName = 'Write';
-        if (data.length > 8) {
-          args = {
-            offset: data.readUInt32LE(4),
-            dataLength: data.length - 8,
-          };
-        }
-        break;
-
-      case 2: // DeployWithMaxDataLen
-        instructionName = 'Deploy Program';
-        if (data.length >= 12) {
-          args = {
-            maxDataLen: data.readBigUInt64LE(4).toString(),
-          };
-        }
-        break;
-
-      case 3: // Upgrade
-        instructionName = 'Upgrade';
-        // Extract key addresses for the summary component
-        instructionData = {
-          programData: accountKeys[0]?.pubkey?.toBase58() || 'Unknown',
-          program: accountKeys[1]?.pubkey?.toBase58() || 'Unknown',
-          buffer: accountKeys[2]?.pubkey?.toBase58() || 'Unknown',
-          spillAddress: accountKeys[3]?.pubkey?.toBase58() || 'Unknown',
-          authority: accountKeys[6]?.pubkey?.toBase58() || 'Unknown',
-        };
-        break;
-
-      case 4: // SetAuthority
-        instructionName = 'Set Authority';
-        break;
-
-      case 5: // Close
-        instructionName = 'Close';
-        break;
-
-      case 6: // ExtendProgram
-        instructionName = 'Extend Program';
-        if (data.length >= 8) {
-          args = {
-            additionalBytes: data.readUInt32LE(4),
-          };
-        }
-        break;
-
-      case 7: // SetAuthorityChecked
-        instructionName = 'Set Authority Checked';
-        break;
-    }
-
-    // Map account names based on instruction type
-    const accountNames = this.getBpfLoaderAccountNames(instructionType);
-
-    return {
-      programId: 'BPFLoaderUpgradeab1e11111111111111111111111',
-      programName: 'BPF Upgradeable Loader',
-      instructionName,
-      instructionTitle: instructionName,
-      data: instructionData,
-      accounts: accountKeys.map((key, i) => ({
-        name: accountNames[i] || `Account ${i}`,
-        pubkey: key.pubkey ? key.pubkey.toBase58() : 'Unknown',
-        isSigner: key.isSigner || false,
-        isWritable: key.isWritable || false,
-      })),
-      args,
-      rawData: data.toString('hex').slice(0, 100),
-    };
+    return decodeNative(LOADER_PROGRAM, data, accountKeys);
   }
 
   /**
-   * Get account names for BPF Loader Upgradeable instructions
-   */
-  private getBpfLoaderAccountNames(instructionType: number): string[] {
-    switch (instructionType) {
-      case 0: // InitializeBuffer
-        return ['Buffer', 'Authority'];
-      case 1: // Write
-        return ['Buffer', 'Authority'];
-      case 2: // DeployWithMaxDataLen
-        return [
-          'Payer',
-          'Program Data',
-          'Program',
-          'Buffer',
-          'Rent Sysvar',
-          'Clock Sysvar',
-          'System Program',
-          'Authority',
-        ];
-      case 3: // Upgrade
-        return [
-          'Program Data',
-          'Program',
-          'Buffer',
-          'Spill Address',
-          'Rent Sysvar',
-          'Clock Sysvar',
-          'Authority',
-        ];
-      case 4: // SetAuthority
-        return ['Account', 'Current Authority', 'New Authority'];
-      case 5: // Close
-        return ['Account', 'Recipient', 'Authority', 'Program'];
-      case 6: // ExtendProgram
-        return ['Program Data', 'Program', 'System Program', 'Payer'];
-      case 7: // SetAuthorityChecked
-        return ['Account', 'Current Authority', 'New Authority'];
-      default:
-        return [];
-    }
-  }
-
-  /**
-   * Basic instruction parsing fallback
+   * Basic instruction parsing fallback. `failure` says why the data did not decode,
+   * for a program that this app has an IDL for.
    */
   private basicInstructionParse(
     programId: PublicKey,
     data: Buffer,
-    accountKeys: Array<{ pubkey: PublicKey; isSigner: boolean; isWritable: boolean }>
+    accountKeys: Array<{ pubkey: PublicKey; isSigner: boolean; isWritable: boolean }>,
+    failure?: string
   ): DecodedInstruction {
     const programIdStr = programId.toBase58();
 
@@ -1250,9 +678,15 @@ export class SimpleDecoder {
         isSigner: key.isSigner || false,
         isWritable: key.isWritable || false,
       })),
-      args: {
-        data: data.toString('hex').slice(0, 100) + (data.length > 50 ? '...' : ''),
-      },
+      args: {},
+      rawData: data.toString('hex'),
+      warnings: [
+        NOT_DECODED,
+        ...(failure
+          ? [`The data does not match the format that this app knows (${failure}).`]
+          : []),
+      ],
+      isPartlyUnread: true,
     };
   }
 
@@ -1263,129 +697,7 @@ export class SimpleDecoder {
     data: Buffer,
     accountKeys: Array<{ pubkey: PublicKey; isSigner: boolean; isWritable: boolean }>
   ): DecodedInstruction {
-    const instructionType = data.readUInt32LE(0);
-    let instructionName = 'Unknown System Instruction';
-    let args: any = {};
-    let instructionData: InstructionData | undefined;
-
-    switch (instructionType) {
-      case 0: // CreateAccount
-        instructionName = 'Create Account';
-        if (data.length >= 52) {
-          args = {
-            lamports: data.readBigUInt64LE(4).toString(),
-            space: data.readBigUInt64LE(12).toString(),
-            owner: new PublicKey(data.slice(20, 52)).toBase58(),
-          };
-        }
-        break;
-      case 2: // Transfer
-        instructionName = 'Transfer';
-        if (data.length >= 12) {
-          const lamports = data.readBigUInt64LE(4);
-          args = {
-            lamports: lamports.toString(),
-          };
-          // Create typed data for the native transfer
-          instructionData = {
-            from: accountKeys[0]?.pubkey?.toBase58() || 'Unknown',
-            to: accountKeys[1]?.pubkey?.toBase58() || 'Unknown',
-            lamports,
-          };
-        }
-        break;
-      case 3: // CreateAccountWithSeed
-        instructionName = 'Create Account With Seed';
-        if (data.length >= 52) {
-          try {
-            // CreateAccountWithSeed layout:
-            // [0-4]: instruction index (already consumed)
-            // [4-36]: base pubkey (32 bytes)
-            // [36-40]: seed length (u32)
-            // [40-N]: seed string (variable length)
-            // [N-N+8]: lamports (u64)
-            // [N+8-N+16]: space (u64)
-            // [N+16-N+48]: owner pubkey (32 bytes)
-
-            // CreateAccountWithSeed uses bincode serialization with this structure:
-            // [0-4]: instruction index (u32) - already read
-            // [4-36]: base pubkey (32 bytes)
-            // [36-44]: seed length (u64 in bincode format)
-            // [44-N]: seed string (variable length)
-            // [N-N+8]: lamports (u64)
-            // [N+8-N+16]: space (u64)
-            // [N+16-N+48]: owner pubkey (32 bytes)
-
-            const base = new PublicKey(data.slice(4, 36));
-            // Bincode uses u64 for string length, not u32
-            const seedLength = Number(data.readBigUInt64LE(36));
-            const seed = data.slice(44, 44 + seedLength).toString('utf-8');
-
-            const lamportsOffset = 44 + seedLength;
-            const lamports = data.readBigUInt64LE(lamportsOffset);
-
-            console.log('CreateAccountWithSeed DEBUG:', {
-              dataLength: data.length,
-              seedLength,
-              seed,
-              lamportsOffset,
-              lamports: lamports.toString(),
-              lamportsFormatted: (Number(lamports) / 10 ** 9).toLocaleString(),
-            });
-
-            const space = data.readBigUInt64LE(lamportsOffset + 8);
-            const owner = new PublicKey(data.slice(lamportsOffset + 16, lamportsOffset + 48));
-
-            args = {
-              base: base.toBase58(),
-              seed: seed,
-              lamports: lamports.toString(),
-              space: space.toString(),
-              owner: owner.toBase58(),
-            };
-          } catch (e) {
-            console.error('Error parsing CreateAccountWithSeed:', e);
-            // Fallback to Assign if parsing fails
-            instructionName = 'Assign';
-            if (data.length >= 36) {
-              args = {
-                owner: new PublicKey(data.slice(4, 36)).toBase58(),
-              };
-            }
-          }
-        } else {
-          // If data is too short for CreateAccountWithSeed, treat as Assign
-          instructionName = 'Assign';
-          if (data.length >= 36) {
-            args = {
-              owner: new PublicKey(data.slice(4, 36)).toBase58(),
-            };
-          }
-        }
-        break;
-      case 9: // Allocate
-        instructionName = 'Allocate';
-        if (data.length >= 12) {
-          args = {
-            space: data.readBigUInt64LE(4).toString(),
-          };
-        }
-        break;
-    }
-
-    return {
-      programId: '11111111111111111111111111111111',
-      programName: 'System Program',
-      instructionName,
-      data: instructionData,
-      accounts: accountKeys.map((key, i) => ({
-        name: this.getSystemAccountName(instructionType, i),
-        pubkey: key.pubkey ? key.pubkey.toBase58() : 'Unknown',
-        isSigner: key.isSigner || false,
-        isWritable: key.isWritable || false,
-      })),
-      args,
-    };
+    return decodeNative(SYSTEM_PROGRAM, data, accountKeys);
   }
 
   /**
@@ -1396,199 +708,8 @@ export class SimpleDecoder {
     data: Buffer,
     accountKeys: Array<{ pubkey: PublicKey; isSigner: boolean; isWritable: boolean }>
   ): DecodedInstruction {
-    const instructionType = data[0];
-    let instructionName = 'Unknown Token Instruction';
-    let args: any = {};
-    let instructionData: InstructionData | undefined;
-
-    switch (instructionType) {
-      case 0: // InitializeMint
-        instructionName = 'Initialize Mint';
-        if (data.length >= 67) {
-          args = {
-            decimals: data[1],
-            mintAuthority: new PublicKey(data.slice(2, 34)).toBase58(),
-            freezeAuthority: data[34] === 1 ? new PublicKey(data.slice(35, 67)).toBase58() : null,
-          };
-        }
-        break;
-      case 1: // InitializeAccount
-        instructionName = 'Initialize Account';
-        break;
-      case 2: // InitializeMultisig
-        instructionName = 'Initialize Multisig';
-        if (data.length >= 2) {
-          args = { m: data[1] };
-        }
-        break;
-      case 3: // Transfer
-        instructionName = 'Transfer';
-        if (data.length >= 9) {
-          const amount = data.readBigUInt64LE(1);
-          args = {
-            amount: amount.toString(),
-          };
-          // Create typed data for SPL transfer
-          // For basic transfer: accounts are [source, dest, authority]
-          instructionData = {
-            fromTokenAccount: accountKeys[0]?.pubkey?.toBase58() || 'Unknown',
-            toTokenAccount: accountKeys[1]?.pubkey?.toBase58() || 'Unknown',
-            authority: accountKeys[2]?.pubkey?.toBase58() || 'Unknown',
-            amount,
-            decimals: 0, // Unknown for basic Transfer instruction
-          };
-        }
-        break;
-      case 4: // Approve
-        instructionName = 'Approve';
-        if (data.length >= 9) {
-          args = {
-            amount: data.readBigUInt64LE(1).toString(),
-          };
-        }
-        break;
-      case 5: // Revoke
-        instructionName = 'Revoke';
-        break;
-      case 6: // SetAuthority
-        instructionName = 'Set Authority';
-        if (data.length >= 3) {
-          const authorityType = data[1];
-          const authorityTypes = ['MintTokens', 'FreezeAccount', 'AccountOwner', 'CloseAccount'];
-          args = {
-            authorityType: authorityTypes[authorityType] || 'Unknown',
-            newAuthority:
-              data[2] === 1 && data.length >= 35
-                ? new PublicKey(data.slice(3, 35)).toBase58()
-                : null,
-          };
-        }
-        break;
-      case 7: // MintTo
-        instructionName = 'Mint To';
-        if (data.length >= 9) {
-          args = {
-            amount: data.readBigUInt64LE(1).toString(),
-          };
-        }
-        break;
-      case 8: // Burn
-        instructionName = 'Burn';
-        if (data.length >= 9) {
-          args = {
-            amount: data.readBigUInt64LE(1).toString(),
-          };
-        }
-        break;
-      case 9: // CloseAccount
-        instructionName = 'Close Account';
-        break;
-      case 10: // FreezeAccount
-        instructionName = 'Freeze Account';
-        break;
-      case 11: // ThawAccount
-        instructionName = 'Thaw Account';
-        break;
-      case 12: // TransferChecked
-        instructionName = 'Transfer Checked';
-        if (data.length >= 10) {
-          const amount = data.readBigUInt64LE(1);
-          const decimals = data[9];
-          args = {
-            amount: amount.toString(),
-            decimals,
-          };
-          // Create typed data for SPL TransferChecked
-          // For TransferChecked: accounts are [source_token_account, mint, dest_token_account, authority]
-          instructionData = {
-            mint: accountKeys[1]?.pubkey?.toBase58() || 'Unknown',
-            fromTokenAccount: accountKeys[0]?.pubkey?.toBase58() || 'Unknown',
-            toTokenAccount: accountKeys[2]?.pubkey?.toBase58() || 'Unknown',
-            authority: accountKeys[3]?.pubkey?.toBase58() || 'Unknown',
-            amount,
-            decimals,
-          };
-        }
-        break;
-      case 13: // ApproveChecked
-        instructionName = 'Approve Checked';
-        if (data.length >= 10) {
-          args = {
-            amount: data.readBigUInt64LE(1).toString(),
-            decimals: data[9],
-          };
-        }
-        break;
-      case 14: // MintToChecked
-        instructionName = 'Mint To Checked';
-        if (data.length >= 10) {
-          args = {
-            amount: data.readBigUInt64LE(1).toString(),
-            decimals: data[9],
-          };
-        }
-        break;
-      case 15: // BurnChecked
-        instructionName = 'Burn Checked';
-        if (data.length >= 10) {
-          args = {
-            amount: data.readBigUInt64LE(1).toString(),
-            decimals: data[9],
-          };
-        }
-        break;
-      case 16: // InitializeAccount2
-        instructionName = 'Initialize Account 2';
-        if (data.length >= 33) {
-          args = {
-            owner: new PublicKey(data.slice(1, 33)).toBase58(),
-          };
-        }
-        break;
-      case 17: // SyncNative
-        instructionName = 'Sync Native';
-        break;
-      case 18: // InitializeAccount3
-        instructionName = 'Initialize Account 3';
-        if (data.length >= 33) {
-          args = {
-            owner: new PublicKey(data.slice(1, 33)).toBase58(),
-          };
-        }
-        break;
-      case 19: // InitializeMultisig2
-        instructionName = 'Initialize Multisig 2';
-        if (data.length >= 2) {
-          args = { m: data[1] };
-        }
-        break;
-      case 20: // InitializeMint2
-        instructionName = 'Initialize Mint 2';
-        if (data.length >= 67) {
-          args = {
-            decimals: data[1],
-            mintAuthority: new PublicKey(data.slice(2, 34)).toBase58(),
-            freezeAuthority: data[34] === 1 ? new PublicKey(data.slice(35, 67)).toBase58() : null,
-          };
-        }
-        break;
-    }
-
-    const isToken2022 = programId === 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb';
-
-    return {
-      programId,
-      programName: isToken2022 ? 'Token-2022 Program' : 'Token Program',
-      instructionName,
-      data: instructionData,
-      accounts: accountKeys.map((key, i) => ({
-        name: this.getTokenAccountName(instructionType, i),
-        pubkey: key.pubkey ? key.pubkey.toBase58() : 'Unknown',
-        isSigner: key.isSigner || false,
-        isWritable: key.isWritable || false,
-      })),
-      args,
-    };
+    const program = programId === TOKEN_2022_PROGRAM.programId ? TOKEN_2022_PROGRAM : TOKEN_PROGRAM;
+    return decodeNative(program, data, accountKeys);
   }
 
   /**
@@ -1616,6 +737,7 @@ export class SimpleDecoder {
             creator: configTx.creator?.toBase58?.() || 'Unknown',
             actions: decodedActions,
           },
+          isPartlyUnread: decodedActions.some(isUnreadAction),
         },
       ],
       signers: [configTx.creator?.toBase58?.() || 'Unknown'],
@@ -1623,13 +745,76 @@ export class SimpleDecoder {
   }
 
   /**
-   * Decode a batch transaction
+   * Decode a batch: an overview, then the instructions of each of its transactions
    */
-  private decodeBatchTransaction(
-    batch: any,
+  private async decodeBatchTransaction(
+    batch: multisig.generated.Batch,
+    multisigPda: PublicKey,
     transactionIndex: bigint,
     programId: PublicKey
-  ): DecodedTransaction {
+  ): Promise<DecodedTransaction> {
+    const { size, executedTransactionIndex } = batch;
+    const transactions = await loadBatchTransactions(
+      this.connection,
+      { multisigPda, index: transactionIndex, size },
+      programId
+    );
+    const tables = await loadLookupTables(
+      this.connection,
+      transactions.flatMap((t) => ('message' in t ? [t.message] : []))
+    );
+
+    const warnings: string[] = [];
+    if (size > MAX_BATCH_TRANSACTIONS) {
+      warnings.push(
+        `This batch has ${size} transactions. Only the first ${MAX_BATCH_TRANSACTIONS} are shown here. Approving it approves the others too.`
+      );
+    }
+    const failed = transactions.flatMap((t) => ('error' in t ? [t.number] : []));
+    if (failed.length > 0) {
+      warnings.push(
+        `This app could not show ${failed.length} of the ${size} transactions in this batch: number ${failed.join(', ')}. Approving the batch approves them too.`
+      );
+    }
+
+    const instructions = transactions.flatMap((transaction): DecodedInstruction[] => {
+      const { number } = transaction;
+      const batchTransaction = { number, size, isExecuted: number <= executedTransactionIndex };
+      let decoded: DecodedInstruction[] = [];
+      let title = 'Could not load this transaction';
+      let problem: string;
+      let isUnread = true;
+      if ('error' in transaction) {
+        problem = transaction.error;
+      } else {
+        try {
+          decoded = this.decodeMessageInstructions(transaction.message, tables);
+          title = 'Empty transaction';
+          problem = `Transaction ${number} has no instructions.`;
+          isUnread = false;
+        } catch (error) {
+          console.error(`Failed to decode transaction ${number} of the batch:`, error);
+          problem = `Transaction ${number} could not be decoded.`;
+        }
+      }
+      // Keep an entry for a transaction with nothing to show, so that no number is missing
+      if (decoded.length === 0) {
+        decoded = [
+          {
+            programId: 'Unknown',
+            programName: 'Unknown Program',
+            instructionName: 'UnknownInstruction',
+            instructionTitle: title,
+            accounts: [],
+            args: {},
+            warnings: [problem],
+            isPartlyUnread: isUnread,
+          },
+        ];
+      }
+      return decoded.map((instruction) => ({ ...instruction, batchTransaction }));
+    });
+
     return {
       instructions: [
         {
@@ -1640,15 +825,19 @@ export class SimpleDecoder {
           accounts: [],
           args: {
             transactionIndex: transactionIndex.toString(),
-            creator: batch.creator?.toBase58?.() || 'Unknown',
+            creator: batch.creator.toBase58(),
             vaultIndex: batch.vaultIndex,
-            size: batch.size || 0,
-            executedTransactionIndex: batch.executedTransactionIndex || 0,
-            summary: `Batch contains ${batch.size || 0} transactions, ${batch.executedTransactionIndex || 0} executed`,
+            size,
+            executedTransactionIndex,
+            summary: `Batch contains ${size} transactions, ${executedTransactionIndex} executed`,
           },
+          // The transactions that failed to load have their own entries below
+          ...(warnings.length > 0 ? { warnings } : {}),
+          isPartlyUnread: size > MAX_BATCH_TRANSACTIONS,
         },
+        ...instructions,
       ],
-      signers: [batch.creator?.toBase58?.() || 'Unknown'],
+      signers: [batch.creator.toBase58()],
     };
   }
 
@@ -1704,37 +893,10 @@ export class SimpleDecoder {
   }
 
   /**
-   * Get account name for system instructions
-   */
-  private getSystemAccountName(instructionType: number, index: number): string {
-    switch (instructionType) {
-      case 0: // CreateAccount
-        return ['Funding Account', 'New Account'][index] || `Account ${index}`;
-      case 2: // Transfer
-        return ['From', 'To'][index] || `Account ${index}`;
-      case 3: // CreateAccountWithSeed or Assign
-        // For CreateAccountWithSeed, accounts are: funding, created, base
-        // For Assign, it's just the account being assigned
-        return ['Funding Account', 'Created Account', 'Base Account'][index] || `Account ${index}`;
-      default:
-        return `Account ${index}`;
-    }
-  }
-
-  /**
    * Get account name for token instructions
    */
   private getTokenAccountName(instructionType: number, index: number): string {
-    switch (instructionType) {
-      case 3: // Transfer
-        return ['Source', 'Destination', 'Authority'][index] || `Account ${index}`;
-      case 7: // MintTo
-        return ['Mint', 'Destination', 'Authority'][index] || `Account ${index}`;
-      case 8: // Burn
-        return ['Account', 'Mint', 'Authority'][index] || `Account ${index}`;
-      default:
-        return `Account ${index}`;
-    }
+    return tokenAccountName(instructionType, index);
   }
 
   /**
@@ -1778,58 +940,7 @@ export class SimpleDecoder {
     data: Buffer,
     accountKeys: Array<{ pubkey: PublicKey; isSigner: boolean; isWritable: boolean }>
   ): DecodedInstruction {
-    const instructionType = data[0];
-    let instructionName = 'Unknown Compute Budget Instruction';
-    let args: any = {};
-
-    switch (instructionType) {
-      case 0: // RequestUnits (deprecated)
-        instructionName = 'Request Units (Deprecated)';
-        if (data.length >= 9) {
-          args = {
-            units: data.readUInt32LE(1),
-            additionalFee: data.readUInt32LE(5),
-          };
-        }
-        break;
-      case 1: // RequestHeapFrame
-        instructionName = 'Request Heap Frame';
-        if (data.length >= 5) {
-          args = {
-            bytes: data.readUInt32LE(1),
-          };
-        }
-        break;
-      case 2: // SetComputeUnitLimit
-        instructionName = 'Set Compute Unit Limit';
-        if (data.length >= 5) {
-          args = {
-            units: data.readUInt32LE(1),
-          };
-        }
-        break;
-      case 3: // SetComputeUnitPrice
-        instructionName = 'Set Compute Unit Price';
-        if (data.length >= 9) {
-          args = {
-            microLamports: data.readBigUInt64LE(1).toString(),
-          };
-        }
-        break;
-    }
-
-    return {
-      programId: 'ComputeBudget111111111111111111111111111111',
-      programName: 'Compute Budget Program',
-      instructionName,
-      accounts: accountKeys.map((key, i) => ({
-        name: `Account ${i}`,
-        pubkey: key.pubkey ? key.pubkey.toBase58() : 'Unknown',
-        isSigner: key.isSigner || false,
-        isWritable: key.isWritable || false,
-      })),
-      args,
-    };
+    return decodeNative(COMPUTE_BUDGET_PROGRAM, data, accountKeys);
   }
 
   /**
@@ -1839,9 +950,8 @@ export class SimpleDecoder {
     data: Buffer,
     accountKeys: Array<{ pubkey: PublicKey; isSigner: boolean; isWritable: boolean }>
   ): DecodedInstruction {
-    // Associated Token Program typically has create or recover instructions
-    let instructionName = 'Create Associated Token Account';
-    const accountNames = [
+    let instructionName: string;
+    let accountNames = [
       'Funding Account',
       'Associated Token Account',
       'Wallet',
@@ -1850,9 +960,29 @@ export class SimpleDecoder {
       'Token Program',
     ];
 
-    // Check for idempotent instruction (has additional byte)
-    if (data.length > 0) {
-      instructionName = 'Create Idempotent';
+    // No data means Create, as in the first version of the program
+    switch (data.length === 0 ? 0 : data[0]) {
+      case 0:
+        instructionName = 'Create Associated Token Account';
+        break;
+      case 1:
+        instructionName = 'Create Idempotent';
+        break;
+      case 2:
+        instructionName = 'Recover Nested';
+        accountNames = [
+          'Nested Token Account',
+          'Nested Token Mint',
+          'Destination Token Account',
+          'Owner Token Account',
+          'Owner Token Mint',
+          'Wallet',
+          'Token Program',
+        ];
+        break;
+      default:
+        instructionName = 'Unknown Associated Token Instruction';
+        accountNames = [];
     }
 
     return {
@@ -1883,7 +1013,7 @@ export class SimpleDecoder {
     switch (instructionType) {
       case 0: // CreateLookupTable
         instructionName = 'Create Lookup Table';
-        if (data.length >= 12) {
+        if (data.length >= 13) {
           args = {
             recentSlot: data.readBigUInt64LE(4).toString(),
             bumpSeed: data[12],
@@ -1895,9 +1025,12 @@ export class SimpleDecoder {
         break;
       case 2: // ExtendLookupTable
         instructionName = 'Extend Lookup Table';
-        // The addresses are in remaining bytes
+        // A u64 count comes before the addresses
         args = {
-          numberOfAddresses: Math.floor((data.length - 4) / 32),
+          addresses: Array.from(
+            { length: Math.floor(Math.max(data.length - 12, 0) / 32) },
+            (_, i) => new PublicKey(data.subarray(12 + i * 32, 44 + i * 32)).toBase58()
+          ),
         };
         break;
       case 3: // DeactivateLookupTable

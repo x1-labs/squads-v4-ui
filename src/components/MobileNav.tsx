@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { ArrowDownUp, LucideHome, Settings, Users, Box, Menu, X, Coins, Server } from 'lucide-react';
-import { Link, useLocation, useParams } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import ConnectWallet from '@/components/ConnectWalletButton';
 import { SquadSwitcher } from './SquadSwitcher';
 import { MembershipWarning } from './MembershipWarning';
@@ -11,11 +11,8 @@ export function MobileNav() {
   const [isOpen, setIsOpen] = useState(false);
   const location = useLocation();
   const path = location.pathname;
-  const params = useParams<{ multisigAddress?: string }>();
   const { multisigAddress } = useMultisigData();
-  
-  // Use multisig from URL or from current selection
-  const currentMultisig = params.multisigAddress || multisigAddress || '';
+  const currentMultisig = multisigAddress || '';
 
   const tabs = [
     { name: 'Home', icon: <LucideHome className="h-5 w-5" />, route: currentMultisig ? `/${currentMultisig}` : '/' },

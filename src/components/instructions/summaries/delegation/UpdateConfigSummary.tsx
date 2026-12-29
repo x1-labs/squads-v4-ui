@@ -3,11 +3,19 @@ import { InstructionSummaryProps } from '@/lib/instructions/types';
 import { AddressWithButtons } from '@/components/AddressWithButtons';
 import { CONFIG_FIELDS, ConfigFieldSpec } from '@/lib/delegation/configFields';
 import { percentChange, toBigInt } from '@/lib/delegation/values';
-import { DetailBlock, Field, SummaryShell, ValueChange, accountByName } from './shared';
+import {
+  DetailBlock,
+  Field,
+  ReadNotice,
+  SummaryShell,
+  ValueChange,
+  accountByName,
+  useMatchNote,
+} from './shared';
 import { useDelegationConfig } from './hooks';
 import { useNativeSymbol } from '@/hooks/useNativeSymbol';
 
-type FieldState = 'changed' | 'unchanged' | 'unknown' | 'untouched';
+type FieldState = 'changed' | 'same' | 'unknown' | 'untouched';
 
 interface EvaluatedField {
   spec: ConfigFieldSpec;
@@ -52,9 +60,14 @@ function deltaLabel(current: unknown, submitted: unknown): string | null {
 export const DelegationUpdateConfigSummary: React.FC<InstructionSummaryProps> = ({
   instruction,
   connection,
+  priorInstructions,
 }) => {
   const nativeSymbol = useNativeSymbol();
-  const { config: currentConfig, loading } = useDelegationConfig(instruction, connection);
+  const { config: currentConfig, loading } = useDelegationConfig(
+    instruction,
+    connection,
+    priorInstructions
+  );
 
   const params = (instruction.args?.params ?? instruction.args ?? {}) as Record<string, unknown>;
   const configAccount = accountByName(instruction, 'config', 0);
@@ -75,7 +88,7 @@ export const DelegationUpdateConfigSummary: React.FC<InstructionSummaryProps> = 
         const current = currentConfig[spec.key];
         return {
           spec,
-          state: isSameValue(submitted, current) ? ('unchanged' as const) : ('changed' as const),
+          state: isSameValue(submitted, current) ? ('same' as const) : ('changed' as const),
           submitted,
           current,
         };
@@ -84,29 +97,53 @@ export const DelegationUpdateConfigSummary: React.FC<InstructionSummaryProps> = 
   );
 
   const changed = fields.filter((field) => field.state === 'changed');
-  const unchanged = fields.filter((field) => field.state === 'unchanged');
+  const same = fields.filter((field) => field.state === 'same');
   const untouched = fields.filter((field) => field.state === 'untouched');
   const submittedCount = fields.length - untouched.length;
 
-  const pausing = changed.some(
-    (field) => field.spec.key === 'emergency_pause' && field.submitted === true
+  // The bot resubmits every value, so a pause flag that matches today would hide
+  // in the long list, although it can lift or restore a pause when run later.
+  const pauseField = fields.find(
+    (field) => field.spec.key === 'emergency_pause' && field.state !== 'untouched'
+  );
+  const pausing = pauseField?.submitted === true;
+  const pauseNote = useMatchNote(
+    pauseField?.state === 'same',
+    `turn the emergency pause ${pausing ? 'on' : 'off'}`
+  );
+  const matchNote = useMatchNote(
+    submittedCount > 0 && same.length === submittedCount,
+    `set all ${submittedCount} submitted values${pauseField ? `, including emergency pause ${pausing ? 'on' : 'off'}` : ''}`,
+    'whatever the config is then'
   );
 
   const subtitle = loading
     ? 'Comparing against the current on-chain config…'
-    : !currentConfig
-      ? `Sets ${submittedCount} delegation parameter${submittedCount === 1 ? '' : 's'} (current config unavailable — showing submitted values)`
-      : changed.length === 0
-        ? `No effective change — all ${submittedCount} submitted values match the current config`
-        : `${changed.length} of ${submittedCount} submitted parameter${submittedCount === 1 ? '' : 's'} change`;
+    : !currentConfig || changed.length === 0
+      ? (matchNote ??
+        `Sets ${submittedCount} delegation parameter${submittedCount === 1 ? '' : 's'}`)
+      : `${changed.length} of ${submittedCount} submitted parameter${submittedCount === 1 ? '' : 's'} change`;
 
   return (
     <SummaryShell
       icon={pausing ? '⏸️' : '⚙️'}
       title="Update Delegation Config"
       subtitle={subtitle}
-      tone={pausing ? 'red' : changed.length > 0 ? 'amber' : 'blue'}
+      tone={pausing ? 'red' : 'amber'}
     >
+      <ReadNotice what="current delegation config" value={currentConfig} loading={loading} />
+
+      {pauseField?.state === 'same' && (
+        <DetailBlock>
+          <Field
+            label={pauseField.spec.label}
+            value={`${pauseField.spec.format(pauseField.submitted, nativeSymbol)} (same as now)`}
+            hint={pauseNote ?? pauseField.spec.description}
+            tone={pausing ? 'red' : 'amber'}
+          />
+        </DetailBlock>
+      )}
+
       {changed.length > 0 && (
         <DetailBlock>
           <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
@@ -153,13 +190,13 @@ export const DelegationUpdateConfigSummary: React.FC<InstructionSummaryProps> = 
         </DetailBlock>
       )}
 
-      {unchanged.length > 0 && (
+      {same.length > 0 && (
         <details className="rounded-lg border border-border/50 bg-muted/20 p-3">
           <summary className="cursor-pointer text-xs text-muted-foreground">
-            {unchanged.length} parameter{unchanged.length === 1 ? '' : 's'} resubmitted unchanged
+            {same.length} submitted value{same.length === 1 ? '' : 's'} equal to the current config
           </summary>
           <div className="mt-2 space-y-1">
-            {unchanged.map(({ spec, submitted }) => (
+            {same.map(({ spec, submitted }) => (
               <div key={spec.key} className="flex flex-wrap items-baseline gap-x-2">
                 <span className="text-xs text-muted-foreground">{spec.label}:</span>
                 <span className="font-mono text-xs text-muted-foreground">

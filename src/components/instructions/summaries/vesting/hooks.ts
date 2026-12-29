@@ -9,13 +9,15 @@ import {
   fetchVestingGrant,
   fetchVestingTreasury,
 } from '@/lib/vesting/accounts';
+import { Read } from '@/lib/accountState';
 import { TreasuryFacts } from '@/lib/vesting/preflight';
 import { enumVariantName, toBigInt } from '@/lib/vesting/values';
+import { useAccountRead } from '../useAccountRead';
 import { useProgramAccount } from '../useProgramAccount';
 import { accountByName } from '../shared';
 
 /** Normalize the treasury fields the program's guards depend on. */
-export function treasuryFacts(treasury: VestingTreasuryAccount | null): TreasuryFacts | null {
+export function treasuryFacts(treasury: Read<VestingTreasuryAccount>): TreasuryFacts | null {
   if (!treasury) return null;
   return {
     admin: treasury.admin.toBase58(),
@@ -34,7 +36,7 @@ export function grantHasClaims(grant: VestingGrantAccount): boolean {
   );
 }
 
-export function grantFacts(grant: VestingGrantAccount | null) {
+export function grantFacts(grant: Read<VestingGrantAccount>) {
   return grant ? { status: enumVariantName(grant.status), hasClaims: grantHasClaims(grant) } : null;
 }
 
@@ -42,22 +44,22 @@ export function grantFacts(grant: VestingGrantAccount | null) {
 export function useVestingTreasury(
   instruction: DecodedInstruction,
   connection: Connection
-): { treasury: VestingTreasuryAccount | null; loading: boolean } {
-  const { data, loading } = useProgramAccount(`vesting-treasury:${instruction.programId}`, () =>
+): { treasury: Read<VestingTreasuryAccount>; loading: boolean } {
+  const { value, loading } = useAccountRead(`vesting-treasury:${instruction.programId}`, () =>
     fetchVestingTreasury(connection, instruction.programId)
   );
-  return { treasury: data, loading };
+  return { treasury: value, loading };
 }
 
 /** A grant by address; pass a falsy address when there is nothing to load. */
 export function useVestingGrantAt(
   connection: Connection,
   address: string | undefined
-): { grant: VestingGrantAccount | null; loading: boolean } {
-  const { data, loading } = useProgramAccount(address && `vesting-grant:${address}`, () =>
+): { grant: Read<VestingGrantAccount>; loading: boolean } {
+  const { value, loading } = useAccountRead(address && `vesting-grant:${address}`, () =>
     fetchVestingGrant(connection, address!)
   );
-  return { grant: data, loading };
+  return { grant: value, loading };
 }
 
 /** Current state of the grant an instruction acts on (its `grant` account). */
@@ -65,7 +67,7 @@ export function useVestingGrant(
   instruction: DecodedInstruction,
   connection: Connection,
   fallbackIndex: number
-): { grant: VestingGrantAccount | null; address?: string; loading: boolean } {
+): { grant: Read<VestingGrantAccount>; address?: string; loading: boolean } {
   const address = accountByName(instruction, 'grant', fallbackIndex);
   const { grant, loading } = useVestingGrantAt(connection, address);
   return { grant, address, loading };

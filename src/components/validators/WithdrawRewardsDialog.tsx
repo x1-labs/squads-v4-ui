@@ -26,6 +26,7 @@ import { toastSteps } from '@/lib/transaction/toastSteps';
 import { proposedMessage, withProposal } from '@/lib/transaction/proposalInstructions';
 import { useProposePermissions } from '@/hooks/useProposePermissions';
 import { DisabledReason } from '@/components/DisabledReason';
+import { isPublickey } from '@/lib/isPublickey';
 
 interface WithdrawRewardsDialogProps {
   validator: ValidatorInfo;
@@ -55,13 +56,11 @@ export function WithdrawRewardsDialog({ validator }: WithdrawRewardsDialogProps)
       return;
     }
 
-    let recipientPubkey: PublicKey;
-    try {
-      recipientPubkey = recipient ? new PublicKey(recipient) : multisigVault;
-    } catch {
+    if (recipient && !isPublickey(recipient)) {
       toast.error('Invalid recipient address');
       return;
     }
+    const recipientPubkey = recipient ? new PublicKey(recipient) : multisigVault;
 
     setLoading(true);
     try {

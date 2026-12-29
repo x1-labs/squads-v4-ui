@@ -63,6 +63,12 @@ export default function CreateSquadForm({}: {}) {
     if (!connected) throw new Error('Please connect your wallet.');
     if (!wallet.signTransaction) throw new Error('Wallet does not support transaction signing');
 
+    // Field errors do not disable the button, and fields never edited have none yet.
+    for (const [field, validate] of Object.entries(validationRules)) {
+      const error = await validate(formState.values[field]);
+      if (error) throw new Error(error);
+    }
+
     const createKey = Keypair.generate();
 
     const { instruction, multisig } = await createMultisig(
@@ -111,7 +117,10 @@ export default function CreateSquadForm({}: {}) {
                           if (index === i) {
                             let newKey = null;
                             try {
-                              if (e.target.value && PublicKey.isOnCurve(e.target.value)) {
+                              if (
+                                isPublickey(e.target.value) &&
+                                PublicKey.isOnCurve(e.target.value)
+                              ) {
                                 newKey = new PublicKey(e.target.value);
                               }
                             } catch (error) {
@@ -290,12 +299,12 @@ function getValidationRules(): ValidationRules {
       return null;
     },
     rentCollector: async (value: string) => {
-      const valid = isPublickey(value);
+      const valid = !value || isPublickey(value);
       if (!valid) return 'Rent collector must be a valid public key';
       return null;
     },
     configAuthority: async (value: string) => {
-      const valid = isPublickey(value);
+      const valid = !value || isPublickey(value);
       if (!valid) return 'Config authority must be a valid public key';
       return null;
     },

@@ -1,81 +1,46 @@
-import { createContext, useContext, useState, useCallback, ReactNode } from 'react';
+import { createContext, useContext, ReactNode } from 'react';
+import { onePerTransaction } from '@/lib/scopedQueue';
+import type { Queued } from '@/lib/scopedQueue';
+import { useCurrentScope, useScopedQueue } from './useScopedQueue';
+import type { ScopedQueue } from './useScopedQueue';
 
-/** Max executes to batch at once (each is a separate transaction) */
+/** Max executes to batch at once (all go in one transaction) */
 export const MAX_BATCH_EXECUTES = 10;
 
-export interface BatchExecuteItem {
-  id: string;
+export interface BatchExecuteItem extends Queued {
   transactionIndex: number;
   label: string;
 }
 
-interface BatchExecutesContextType {
-  items: BatchExecuteItem[];
-  addItem: (item: Omit<BatchExecuteItem, 'id'>) => boolean;
-  removeItem: (id: string) => void;
-  clearAll: () => void;
-  itemCount: number;
-  hasItem: (transactionIndex: number) => boolean;
-}
+const BatchExecutesContext = createContext<ScopedQueue<BatchExecuteItem> | null>(null);
 
-const BatchExecutesContext = createContext<BatchExecutesContextType | null>(null);
-
-let nextId = 1;
+const fits = onePerTransaction(MAX_BATCH_EXECUTES);
 
 export function BatchExecutesProvider({ children }: { children: ReactNode }) {
-  const [items, setItems] = useState<BatchExecuteItem[]>([]);
-
-  const addItem = useCallback((item: Omit<BatchExecuteItem, 'id'>): boolean => {
-    let added = false;
-    setItems((prev) => {
-      // Don't add duplicates
-      if (prev.some((i) => i.transactionIndex === item.transactionIndex)) {
-        return prev;
-      }
-      // Check limit
-      if (prev.length >= MAX_BATCH_EXECUTES) {
-        return prev;
-      }
-      const id = `execute-${nextId++}-${Date.now()}`;
-      added = true;
-      return [...prev, { ...item, id }];
-    });
-    return added;
-  }, []);
-
-  const removeItem = useCallback((id: string) => {
-    setItems((prev) => prev.filter((item) => item.id !== id));
-  }, []);
-
-  const clearAll = useCallback(() => {
-    setItems([]);
-  }, []);
-
-  const hasItem = useCallback(
-    (transactionIndex: number) => items.some((i) => i.transactionIndex === transactionIndex),
-    [items]
-  );
-
-  return (
-    <BatchExecutesContext.Provider
-      value={{
-        items,
-        addItem,
-        removeItem,
-        clearAll,
-        itemCount: items.length,
-        hasItem,
-      }}
-    >
-      {children}
-    </BatchExecutesContext.Provider>
-  );
+  const queue = useScopedQueue<BatchExecuteItem>(fits);
+  return <BatchExecutesContext.Provider value={queue}>{children}</BatchExecutesContext.Provider>;
 }
 
+/** The execute queue of the selected squad, under the current Settings. */
 export function useBatchExecutes() {
-  const context = useContext(BatchExecutesContext);
-  if (!context) {
+  const queue = useContext(BatchExecutesContext);
+  if (!queue) {
     throw new Error('useBatchExecutes must be used within a BatchExecutesProvider');
   }
-  return context;
+  const scope = useCurrentScope();
+  const items = queue.items.filter((item) => item.scope === scope);
+
+  return {
+    items,
+    addItem: (item: Omit<BatchExecuteItem, 'id' | 'scope'>): boolean =>
+      scope !== null && queue.addItems([{ ...item, scope }]) === 1,
+    removeItem: (id: string) => queue.removeItems([id]),
+    removeItems: queue.removeItems,
+    clearAll: () => {
+      if (scope !== null) queue.clearScope(scope);
+    },
+    itemCount: items.length,
+    hasItem: (transactionIndex: number) =>
+      items.some((item) => item.transactionIndex === transactionIndex),
+  };
 }

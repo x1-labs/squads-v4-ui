@@ -25,7 +25,12 @@ import {
   toBigInt,
 } from '@/lib/vesting/values';
 import { GRANT_ACCOUNT_SIZE, VestingGrantAccount } from '@/lib/vesting/accounts';
-import { netTransferTo, priorGrants } from '@/lib/vesting/priorEffects';
+import {
+  grantAbsence,
+  netTransferTo,
+  priorGrants,
+  treasuryAbsence,
+} from '@/lib/vesting/priorEffects';
 import {
   DetailBlock,
   Field,
@@ -34,6 +39,7 @@ import {
   SummaryShell,
   ValueChange,
   accountByName,
+  useMatchNote,
   usePreflightHeadline,
   readPubkeyArg,
 } from './shared';
@@ -158,7 +164,13 @@ export const VestingCreateGrantSummary: React.FC<InstructionSummaryProps> = ({
     accountByName(instruction, 'treasury', 0),
     getTreasuryPda(instruction.programId).toBase58()
   );
-  checkAdminGuards(preflight, facts, signer, true);
+  checkAdminGuards(
+    preflight,
+    facts,
+    signer,
+    true,
+    treasuryAbsence(treasury, priorInstructions, instruction.programId)
+  );
   if (principal === BigInt(0)) {
     preflight.rejections.push({
       error: 'InvalidAmount',
@@ -286,6 +298,7 @@ export const VestingCreateGrantSummary: React.FC<InstructionSummaryProps> = ({
 export const VestingCancelGrantSummary: React.FC<InstructionSummaryProps> = ({
   instruction,
   connection,
+  priorInstructions,
 }) => {
   const nativeSymbol = useNativeSymbol();
   const { treasury, loading: treasuryLoading } = useVestingTreasury(instruction, connection);
@@ -302,9 +315,14 @@ export const VestingCancelGrantSummary: React.FC<InstructionSummaryProps> = ({
     preflight,
     treasuryFacts(treasury),
     accountByName(instruction, 'admin', 1),
-    true
+    true,
+    treasuryAbsence(treasury, priorInstructions, instruction.programId)
   );
-  checkGrantUntouched(preflight, grantFacts(grant));
+  checkGrantUntouched(
+    preflight,
+    grantFacts(grant),
+    grantAbsence(grant, priorInstructions, instruction.programId, address)
+  );
 
   const principal = grant ? toBigInt(grant.principal_total) : null;
   const yieldTotal = grant ? toBigInt(grant.yield_total) : null;
@@ -348,6 +366,7 @@ export const VestingCancelGrantSummary: React.FC<InstructionSummaryProps> = ({
 export const VestingReplaceBeneficiarySummary: React.FC<InstructionSummaryProps> = ({
   instruction,
   connection,
+  priorInstructions,
 }) => {
   const { treasury, loading: treasuryLoading } = useVestingTreasury(instruction, connection);
   const { grant, address, loading: grantLoading } = useVestingGrant(instruction, connection, 2);
@@ -365,15 +384,24 @@ export const VestingReplaceBeneficiarySummary: React.FC<InstructionSummaryProps>
     preflight,
     treasuryFacts(treasury),
     accountByName(instruction, 'admin', 1),
-    true
+    true,
+    treasuryAbsence(treasury, priorInstructions, instruction.programId)
   );
-  checkGrantUntouched(preflight, grantFacts(grant));
-  const isNoop = Boolean(next && current && next === current);
+  checkGrantUntouched(
+    preflight,
+    grantFacts(grant),
+    grantAbsence(grant, priorInstructions, instruction.programId, address)
+  );
+  const isSame = next !== undefined && next === current;
+  const matchNote = useMatchNote(
+    isSame,
+    'give this grant to the address below',
+    'whoever the beneficiary is then'
+  );
   const headline = usePreflightHeadline(preflight, loading, {
-    subtitle: isNoop
-      ? 'Already the beneficiary — this proposal changes nothing'
-      : 'Redirects all unclaimed principal and yield of this grant to a new address',
-    tone: isNoop ? 'gray' : 'orange',
+    subtitle:
+      matchNote ?? 'Redirects all unclaimed principal and yield of this grant to a new address',
+    tone: 'orange',
   });
 
   return (
@@ -385,7 +413,7 @@ export const VestingReplaceBeneficiarySummary: React.FC<InstructionSummaryProps>
     >
       <DetailBlock>
         <PreflightBlock preflight={preflight} loading={loading} />
-        {current && next && !isNoop && (
+        {current && next && !isSame && (
           <Field
             label="Beneficiary"
             value={<ValueChange from={shortenAddress(current)} to={shortenAddress(next)} />}
@@ -439,7 +467,9 @@ export const VestingClaimSummary: React.FC<InstructionSummaryProps> = ({
       reason: 'The amount must be greater than 0',
     });
   }
-  if (!facts) {
+  if (treasury === null) {
+    rejectConstraint(preflight, 'AccountNotInitialized', 'The treasury does not exist');
+  } else if (!facts) {
     preflight.unverified.push(
       'Treasury account could not be read — pause and activation not verified'
     );
@@ -501,6 +531,8 @@ export const VestingClaimSummary: React.FC<InstructionSummaryProps> = ({
         reason: `The amount exceeds the ${isYield ? 'yield' : 'principal'} left in this grant`,
       });
     }
+  } else if (grant === null) {
+    rejectConstraint(preflight, 'AccountNotInitialized', 'The grant does not exist');
   } else {
     preflight.unverified.push(
       'Grant account could not be read — status and beneficiary not verified'

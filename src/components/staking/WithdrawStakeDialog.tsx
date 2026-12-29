@@ -35,6 +35,12 @@ import {
 } from '@/lib/staking/validatorStakeUtils';
 import { StakeAccountInfo as StakeAccountData } from '@/lib/staking/validatorStakeUtils';
 import {
+  closesAccount,
+  fetchExactLamports,
+  lamportsToInput,
+  toLamports,
+} from '@/lib/staking/withdrawCheck';
+import {
   simulateVaultInstructions,
   describeVaultSimulationError,
 } from '@/lib/transaction/simulateVaultInstructions';
@@ -121,9 +127,18 @@ export function WithdrawStakeDialog({
     }
   }
 
-  const parsedAmount = parseFloat(amount);
+  const isInactive = selectedAccountInfo?.state === 'inactive';
+  const balanceLamports = BigInt(selectedAccountInfo?.balanceLamports ?? 0);
+  const reserveLamports = BigInt(
+    Math.round((selectedAccountInfo?.rentExemptReserve ?? 0) * LAMPORTS_PER_SOL)
+  );
+  // The most an inactive account can pay out without closing.
+  const maxLeavingReserve = isInactive ? balanceLamports - reserveLamports : 0n;
 
-  // Exact ceiling for validation and close detection. Only a fully-inactive account
+  const parsedAmount = parseFloat(amount);
+  const typedLamports = toLamports(amount);
+
+  // Exact ceiling for validation. Only a fully-inactive account
   // may withdraw its full balance (and thereby close), using exact integer lamports to
   // avoid float rounding at the close boundary. For every other state the ceiling is
   // maxWithdrawable (the cooled-down portion) — NOT the full balance.
@@ -134,11 +149,12 @@ export function WithdrawStakeDialog({
 
   const isAmountValid =
     !isNaN(parsedAmount) && parsedAmount > 0 && parsedAmount <= maxWithdrawableExact + 0.000000001; // Small tolerance for floating point precision
-  // Closing only happens when a fully-inactive account withdraws its entire balance.
+  // Only a fully-inactive account can close. The notice and the transaction both use this.
   const isClosingAccount =
-    selectedAccountInfo?.state === 'inactive' &&
-    Math.abs(parsedAmount - maxWithdrawableExact) < 0.000000001 &&
-    maxWithdrawableExact > 0;
+    isInactive &&
+    isAmountValid &&
+    typedLamports !== null &&
+    closesAccount(typedLamports, balanceLamports, reserveLamports);
 
   const withdrawStake = async () => {
     if (!wallet.publicKey || !multisigAddress || !selectedAccountInfo) {
@@ -157,39 +173,28 @@ export function WithdrawStakeDialog({
     //     `lamports == balance` EXACTLY — an amount even one lamport short is treated
     //     as a partial withdraw and reverts for leaving < rent reserve — so we re-fetch
     //     the live balance and use exact integer lamports (never `float * 1e9`).
-    //   - partial: an explicit smaller amount, floored to whole lamports.
-    let lamports: number | bigint;
-    const isClose = Math.abs(parsedAmount - selectedAccountInfo.balance) < 0.001;
+    //     Lamports that anyone sends to the account before the proposal executes
+    //     break the match, and the proposal reverts.
+    //   - partial: an explicit smaller amount. It still works if the balance rises.
+    let lamports: bigint;
 
-    if (selectedAccountInfo.state === 'inactive' && isClose) {
-      // Re-fetch the live balance via raw RPC so large values aren't mangled by
-      // JSON.parse converting them to an imprecise Number, and so the close amount
-      // matches the on-chain balance exactly.
-      let freshBalance = BigInt(selectedAccountInfo.balanceLamports);
+    if (isClosingAccount) {
+      // Re-fetch the live balance, so the close amount matches it to the lamport.
+      let freshBalance: bigint | null = getCloseWithdrawLamports(selectedAccountInfo);
       try {
-        const response = await fetch(connection.rpcEndpoint, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            jsonrpc: '2.0',
-            id: 1,
-            method: 'getAccountInfo',
-            params: [selectedAccountInfo.address, { encoding: 'base64' }],
-          }),
-        });
-        // Read raw text to avoid JSON.parse rounding the lamports value.
-        const responseText = await response.text();
-        const lamportsMatch = responseText.match(/"lamports":(\d+)/);
-        if (lamportsMatch && lamportsMatch[1]) {
-          freshBalance = BigInt(lamportsMatch[1]);
-        }
+        freshBalance = await fetchExactLamports(
+          connection.rpcEndpoint,
+          selectedAccountInfo.address
+        );
       } catch (error) {
         console.error('Failed to fetch fresh lamports via raw RPC, using cached balance:', error);
       }
+      if (freshBalance === null) throw 'This stake account no longer exists.';
 
       lamports = freshBalance; // closes the account (valid once fully inactive)
     } else {
-      lamports = Math.floor(parsedAmount * LAMPORTS_PER_SOL);
+      if (typedLamports === null) throw 'Invalid amount';
+      lamports = typedLamports;
     }
 
     const withdrawInstruction = createWithdrawStakeInstruction(
@@ -424,12 +429,7 @@ export function WithdrawStakeDialog({
                       selectedAccountInfo.state === 'inactive' &&
                       selectedAccountInfo.balanceLamports
                     ) {
-                      const lamports = getCloseWithdrawLamports(selectedAccountInfo);
-                      const wholeSol = lamports / BigInt(LAMPORTS_PER_SOL);
-                      const remainder = lamports % BigInt(LAMPORTS_PER_SOL);
-                      // Convert to SOL with full precision: "wholePart.fractionalPart"
-                      const fractional = remainder.toString().padStart(9, '0');
-                      setAmount(`${wholeSol}.${fractional}`);
+                      setAmount(lamportsToInput(getCloseWithdrawLamports(selectedAccountInfo)));
                     } else {
                       setAmount(maxWithdrawable.toString());
                     }
@@ -440,6 +440,16 @@ export function WithdrawStakeDialog({
                     {selectedAccountInfo.state === 'inactive' ? 'Withdraw All & Close' : 'Max'} •{' '}
                     {formatNativeAmountCompact(maxWithdrawable * LAMPORTS_PER_SOL, nativeSymbol)}
                   </span>
+                </Button>
+              )}
+              {maxLeavingReserve > 0n && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setAmount(lamportsToInput(maxLeavingReserve))}
+                  className="w-full"
+                >
+                  <span className="truncate">Withdraw All but the Rent Reserve</span>
                 </Button>
               )}
             </div>
@@ -465,9 +475,18 @@ export function WithdrawStakeDialog({
             {isClosingAccount && (
               <div className="flex items-center gap-2 rounded-lg bg-yellow-50 p-3 text-xs text-yellow-700 dark:bg-yellow-950/30 dark:text-yellow-400">
                 <AlertCircle className="h-4 w-4 flex-shrink-0" />
-                <span>
-                  This withdrawal will close the stake account and return all funds including rent.
-                </span>
+                <div className="space-y-1">
+                  <p>
+                    This withdrawal will close the stake account and return all funds including
+                    rent.
+                  </p>
+                  <p>
+                    Closing needs the exact balance. If anyone sends lamports to the account before
+                    the proposal executes, the proposal can fail, and you have to propose it again.
+                    In a batch, all other actions fail with it. A withdrawal that leaves the rent
+                    reserve does not have this problem.
+                  </p>
+                </div>
               </div>
             )}
           </div>

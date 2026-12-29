@@ -20,6 +20,9 @@ import { CreateAccountWithSeedSummary } from './components/instructions/summarie
 import { UpdateCommissionSummary } from './components/instructions/summaries/UpdateCommissionSummary';
 import { VoteWithdrawSummary } from './components/instructions/summaries/VoteWithdrawSummary';
 import { VoteAuthorizeSummary } from './components/instructions/summaries/VoteAuthorizeSummary';
+import { VoteInitializeSummary } from './components/instructions/summaries/VoteInitializeSummary';
+import { StakeAuthorizeSummary } from './components/instructions/summaries/StakeAuthorizeSummary';
+import { StakeLockupSummary } from './components/instructions/summaries/StakeLockupSummary';
 import { ProgramUpgradeSummary } from './components/instructions/summaries/ProgramUpgradeSummary';
 import {
   BridgeInV2Summary,
@@ -189,6 +192,25 @@ registry.register({
       summary: VoteAuthorizeSummary,
       tags: { label: 'Change Authority', color: 'blue', variant: 'subtle' },
     },
+    'Authorize Checked': {
+      summary: VoteAuthorizeSummary,
+      tags: { label: 'Change Authority', color: 'blue', variant: 'subtle' },
+    },
+    'Authorize With Seed': {
+      summary: VoteAuthorizeSummary,
+      tags: { label: 'Change Authority', color: 'blue', variant: 'subtle' },
+    },
+    'Authorize Checked With Seed': {
+      summary: VoteAuthorizeSummary,
+      tags: { label: 'Change Authority', color: 'blue', variant: 'subtle' },
+    },
+    'Initialize Account': {
+      summary: VoteInitializeSummary,
+      tags: { label: 'Create Vote Account', color: 'blue', variant: 'subtle' },
+    },
+    'Update Validator Identity': {
+      tags: { label: 'Update Identity', color: 'purple', variant: 'subtle' },
+    },
   },
 });
 
@@ -202,6 +224,9 @@ registry.register({
   defaultTags: { label: 'Stake Program', color: 'gray', variant: 'subtle' },
   instructions: {
     Initialize: {
+      summary: InitializeStakeSummary,
+    },
+    'Initialize Checked': {
       summary: InitializeStakeSummary,
     },
     'Delegate Stake': {
@@ -221,9 +246,27 @@ registry.register({
       tags: { label: 'Split Stake', color: 'indigo', variant: 'subtle' },
     },
     Authorize: {
+      summary: StakeAuthorizeSummary,
+      tags: { label: 'Authorize Stake', color: 'purple', variant: 'subtle' },
+    },
+    'Authorize Checked': {
+      summary: StakeAuthorizeSummary,
+      tags: { label: 'Authorize Stake', color: 'purple', variant: 'subtle' },
+    },
+    'Authorize With Seed': {
+      summary: StakeAuthorizeSummary,
+      tags: { label: 'Authorize Stake', color: 'purple', variant: 'subtle' },
+    },
+    'Authorize Checked With Seed': {
+      summary: StakeAuthorizeSummary,
       tags: { label: 'Authorize Stake', color: 'purple', variant: 'subtle' },
     },
     'Set Lockup': {
+      summary: StakeLockupSummary,
+      tags: { label: 'Set Lockup', color: 'gray', variant: 'subtle' },
+    },
+    'Set Lockup Checked': {
+      summary: StakeLockupSummary,
       tags: { label: 'Set Lockup', color: 'gray', variant: 'subtle' },
     },
     Merge: {
@@ -284,8 +327,12 @@ registry.register({
 // ============================================
 // Squads Multisig V4
 // ============================================
+// X1 mainnet and Solana use the first ID, X1 testnet the second.
 registry.register({
-  programId: 'DDL3Xp6ie85DXgiPkXJ7abUyS2tGv4CGEod2DeQXQ941',
+  programId: [
+    'SQDS4ep65T869zMMBKyuUq6aD6EgTu8psMjkvj52pCf',
+    'DDL3Xp6ie85DXgiPkXJ7abUyS2tGv4CGEod2DeQXQ941',
+  ],
   name: 'Squads Multisig V4',
   idl: squadsV4Idl,
   instructions: {
@@ -429,6 +476,10 @@ registry.register({
   idl: stakePoolIdl,
   instructions: {
     depositSol: {
+      summary: StakePoolDepositSummary,
+      tags: { label: 'Stake Deposit', color: 'green', variant: 'subtle' },
+    },
+    depositSolWithSlippage: {
       summary: StakePoolDepositSummary,
       tags: { label: 'Stake Deposit', color: 'green', variant: 'subtle' },
     },

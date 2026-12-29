@@ -1,89 +1,50 @@
-import { LAMPORTS_PER_SOL, Connection } from '@solana/web3.js';
+import { LAMPORTS_PER_SOL } from '@solana/web3.js';
+import { useQuery } from '@tanstack/react-query';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './ui/card';
 import SendTokens from './SendTokensButton';
 import SendSol from './SendSolButton';
 import { useMultisigData } from '~/hooks/useMultisigData';
 import { useBalance, useGetTokens } from '~/hooks/useServices';
-import { useEffect, useState, useMemo } from 'react';
-import { getTokenMetadata, TokenMetadata } from '~/lib/token/tokenMetadata';
-import { useRpcUrl } from '~/hooks/useSettings';
+import { useState } from 'react';
+import { getTokenMetadata } from '~/lib/token/tokenMetadata';
+import { useLoadRemoteImages } from '~/hooks/useSettings';
 import { useNativeSymbol } from '~/hooks/useNativeSymbol';
+import { ErrorBoundary } from './ErrorBoundary';
 
 type TokenListProps = {
   multisigPda: string;
 };
 
-export function TokenList({ multisigPda }: TokenListProps) {
-  const { vaultIndex, programId } = useMultisigData();
-  const { data: solBalance } = useBalance();
-  const { data: tokens = null } = useGetTokens();
-  const { rpcUrl } = useRpcUrl();
-  const nativeSymbol = useNativeSymbol();
-  const connection = useMemo(
-    () => new Connection(rpcUrl || 'https://rpc.testnet.x1.xyz'),
-    [rpcUrl]
-  );
-  const [tokenMetadata, setTokenMetadata] = useState<Map<string, TokenMetadata>>(new Map());
-  const [loadingMetadata, setLoadingMetadata] = useState(false);
-  const [imageErrors, setImageErrors] = useState<Set<string>>(new Set());
+// Format balance for display with appropriate decimal places
+const formatBalance = (amount: number | null | undefined, decimals?: number): string => {
+  if (amount === null || amount === undefined || isNaN(amount)) return '0';
 
-  // Fetch token metadata when tokens change
-  useEffect(() => {
-    async function fetchMetadata() {
-      if (!tokens || tokens.length === 0) return;
+  // For very small amounts, show more decimal places
+  if (amount > 0 && amount < 0.0001) {
+    return amount.toExponential(2);
+  }
 
-      setLoadingMetadata(true);
-      const metadata = new Map<string, TokenMetadata>();
-
-      try {
-        // Fetch metadata for each token in parallel
-        const promises = tokens.map(async (token) => {
-          const mint = token.account.data.parsed.info.mint;
-          const data = await getTokenMetadata(mint, connection);
-          metadata.set(mint, data);
-        });
-
-        await Promise.all(promises);
-        setTokenMetadata(metadata);
-      } catch (error) {
-        console.error('Failed to fetch token metadata:', error);
-      } finally {
-        setLoadingMetadata(false);
-      }
-    }
-
-    fetchMetadata();
-  }, [tokens, connection]);
-
-  // Format mint address for display - show full address
-  const formatMint = (mint: string) => {
-    return mint;
-  };
-
-  // Format balance for display with appropriate decimal places
-  const formatBalance = (amount: number | null | undefined, decimals?: number): string => {
-    if (amount === null || amount === undefined || isNaN(amount)) return '0';
-
-    // For very small amounts, show more decimal places
-    if (amount > 0 && amount < 0.0001) {
-      return amount.toExponential(2);
-    }
-
-    // For the native token and others with high value, show 4 decimal places
-    if (decimals === undefined || decimals === 9) {
-      return amount.toLocaleString(undefined, {
-        minimumFractionDigits: 0,
-        maximumFractionDigits: 4,
-      });
-    }
-
-    // For other tokens, adjust based on their decimals
-    const maxDecimals = Math.min(decimals, 6);
+  // For the native token and others with high value, show 4 decimal places
+  if (decimals === undefined || decimals === 9) {
     return amount.toLocaleString(undefined, {
       minimumFractionDigits: 0,
-      maximumFractionDigits: maxDecimals,
+      maximumFractionDigits: 4,
     });
-  };
+  }
+
+  // For other tokens, adjust based on their decimals
+  const maxDecimals = Math.min(decimals, 6);
+  return amount.toLocaleString(undefined, {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: maxDecimals,
+  });
+};
+
+export function TokenList({ multisigPda }: TokenListProps) {
+  const { vaultIndex } = useMultisigData();
+  const { data: solBalance } = useBalance();
+  const { data: tokens = null } = useGetTokens();
+  const nativeSymbol = useNativeSymbol();
 
   return (
     <Card>
@@ -113,64 +74,22 @@ export function TokenList({ multisigPda }: TokenListProps) {
           {tokens && tokens.length > 0 && (
             <>
               <div className="my-2 border-t border-border" />
-              {tokens.map((token) => {
-                const mint = token.account.data.parsed.info.mint;
-                const metadata = tokenMetadata.get(mint);
-                const isLoading = loadingMetadata && !metadata;
-
-                return (
-                  <div
-                    key={mint}
-                    className="flex items-center justify-between rounded-lg bg-muted/30 p-3 transition-colors hover:bg-muted/50"
-                  >
-                    <div className="flex items-center gap-3">
-                      <div className="flex h-10 w-10 items-center justify-center overflow-hidden rounded-full bg-muted">
-                        {metadata?.logoURI && !imageErrors.has(mint) ? (
-                          <img
-                            src={metadata.logoURI}
-                            alt={metadata.symbol || 'Token'}
-                            className="h-full w-full object-cover"
-                            onError={() => {
-                              setImageErrors((prev) => new Set(prev).add(mint));
-                            }}
-                          />
-                        ) : (
-                          <span className="text-xs font-bold text-foreground">
-                            {metadata?.symbol || 'SPL'}
-                          </span>
-                        )}
-                      </div>
-                      <div>
-                        <p className="break-all font-medium">
-                          {isLoading ? (
-                            <span className="text-muted-foreground">Loading...</span>
-                          ) : (
-                            metadata?.name || metadata?.symbol || formatMint(mint)
-                          )}
-                        </p>
-                        <p className="text-sm text-muted-foreground">
-                          {formatBalance(
-                            token.account.data.parsed.info.tokenAmount.uiAmount,
-                            token.account.data.parsed.info.tokenAmount.decimals
-                          )}{' '}
-                          {metadata?.symbol || 'tokens'}
-                        </p>
-                        <p className="break-all font-mono text-xs text-muted-foreground">
-                          {formatMint(mint)}
-                        </p>
-                      </div>
+              {tokens.map((token) => (
+                // Anyone can send a token, so a row that fails must not hide the others.
+                <ErrorBoundary
+                  key={token.pubkey.toBase58()}
+                  fallback={
+                    <div className="rounded-lg bg-muted/30 p-3 text-sm">
+                      <p>This token could not be shown. Mint:</p>
+                      <p className="break-all font-mono text-xs text-muted-foreground">
+                        {token.account.data.parsed.info.mint}
+                      </p>
                     </div>
-                    <SendTokens
-                      mint={mint}
-                      tokenAccount={token.pubkey.toBase58()}
-                      decimals={token.account.data.parsed.info.tokenAmount.decimals}
-                      multisigPda={multisigPda}
-                      vaultIndex={vaultIndex}
-                      programId={programId.toBase58()}
-                    />
-                  </div>
-                );
-              })}
+                  }
+                >
+                  <TokenRow token={token} multisigPda={multisigPda} />
+                </ErrorBoundary>
+              ))}
             </>
           )}
 
@@ -183,5 +102,65 @@ export function TokenList({ multisigPda }: TokenListProps) {
         </div>
       </CardContent>
     </Card>
+  );
+}
+
+type VaultToken = NonNullable<ReturnType<typeof useGetTokens>['data']>[number];
+
+function TokenRow({ token, multisigPda }: { token: VaultToken; multisigPda: string }) {
+  const { connection, vaultIndex, programId } = useMultisigData();
+  const { loadRemoteImages } = useLoadRemoteImages();
+  const [failedImage, setFailedImage] = useState<string>();
+  const { mint, tokenAmount } = token.account.data.parsed.info;
+
+  const { data: metadata, isPending } = useQuery({
+    queryKey: ['tokenMetadata', connection.rpcEndpoint, loadRemoteImages, mint],
+    queryFn: () => getTokenMetadata(mint, connection),
+  });
+
+  return (
+    <div className="flex items-center justify-between rounded-lg bg-muted/30 p-3 transition-colors hover:bg-muted/50">
+      <div className="flex items-center gap-3">
+        <div className="flex h-10 w-10 items-center justify-center overflow-hidden rounded-full bg-muted">
+          {metadata?.logoURI && metadata.logoURI !== failedImage ? (
+            <img
+              src={metadata.logoURI}
+              alt={metadata.symbol || 'Token'}
+              referrerPolicy="no-referrer"
+              className="h-full w-full object-cover"
+              onError={() => setFailedImage(metadata.logoURI)}
+            />
+          ) : (
+            <span className="text-xs font-bold text-foreground">
+              {Array.from(metadata?.symbol || 'SPL')
+                .slice(0, 4)
+                .join('')}
+            </span>
+          )}
+        </div>
+        <div>
+          <p className="break-all font-medium">
+            {isPending ? (
+              <span className="text-muted-foreground">Loading...</span>
+            ) : (
+              metadata?.name || metadata?.symbol || mint
+            )}
+          </p>
+          <p className="text-sm text-muted-foreground">
+            {formatBalance(tokenAmount.uiAmount, tokenAmount.decimals)}{' '}
+            {metadata?.symbol || 'tokens'}
+          </p>
+          <p className="break-all font-mono text-xs text-muted-foreground">{mint}</p>
+        </div>
+      </div>
+      <SendTokens
+        mint={mint}
+        tokenAccount={token.pubkey.toBase58()}
+        decimals={tokenAmount.decimals}
+        multisigPda={multisigPda}
+        vaultIndex={vaultIndex}
+        programId={programId.toBase58()}
+      />
+    </div>
   );
 }

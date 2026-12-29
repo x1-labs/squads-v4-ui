@@ -1,11 +1,14 @@
 import { TokenList } from '@/components/TokenList';
 import { useMultisigData } from '@/hooks/useMultisigData';
 import { useMultisig } from '@/hooks/useServices';
+import { useSquadConfig } from '@/hooks/useSquadConfig';
 import { toast } from 'sonner';
 
 export default function Overview() {
   const { multisigAddress, multisigVault, vaultIndex } = useMultisigData();
   const { data: multisigAccount } = useMultisig();
+  const { squads } = useSquadConfig();
+  const savedSquad = squads.find((squad) => squad.address === multisigAddress);
 
   // Only render components if we have a valid multisig account
   if (!multisigAccount) {
@@ -36,6 +39,13 @@ export default function Overview() {
         {/* Header Section */}
         <div className="border-b border-border pb-4">
           <h1 className="mb-3 text-2xl font-bold sm:text-3xl">Squad Overview</h1>
+          <div className="mb-3 space-y-1">
+            {savedSquad?.name && <p className="font-medium">{savedSquad.name}</p>}
+            <p className="text-xs text-muted-foreground">
+              Squad account (do not send funds to it):{' '}
+              <span className="break-all font-mono">{multisigAddress}</span>
+            </p>
+          </div>
           {multisigVault && (
             <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
               <span className="text-sm text-muted-foreground">Vault Address:</span>

@@ -1,6 +1,7 @@
 import * as multisig from '@sqds/multisig';
 // top level
 import { useMutation, useQueryClient, useSuspenseQuery } from '@tanstack/react-query';
+import { getLoadRemoteImages, saveLoadRemoteImages } from '@/lib/remoteImagesSetting';
 
 // Persisted settings are namespaced by the build's network (APP_NETWORK) so that
 // running locally against different networks (`yarn dev` vs `yarn dev:mainnet`)
@@ -14,9 +15,6 @@ const RPC_URL_KEY = `x-rpc-url${NETWORK_SUFFIX}`;
 const PROGRAM_ID_KEY = `x-program-id-v4${NETWORK_SUFFIX}`;
 const EXPLORER_URL_KEY = `x-explorer-url${NETWORK_SUFFIX}`;
 const STAKE_POOL_PROGRAM_ID_KEY = `x-stake-pool-program-id${NETWORK_SUFFIX}`;
-
-// Exported so non-hook modules (e.g. token metadata) resolve the same key.
-export const RPC_URL_STORAGE_KEY = RPC_URL_KEY;
 
 export const DEFAULT_RPC_URL = process.env.APP_RPC_URL || 'https://rpc.testnet.x1.xyz'; // Default fallback
 
@@ -135,4 +133,26 @@ export const useStakePoolProgramId = () => {
     },
   });
   return { stakePoolProgramId, setStakePoolProgramId };
+};
+
+export const useLoadRemoteImages = () => {
+  const queryClient = useQueryClient();
+
+  const { data: loadRemoteImages } = useSuspenseQuery({
+    queryKey: ['loadRemoteImages'],
+    queryFn: () => Promise.resolve(getLoadRemoteImages()),
+  });
+
+  const setLoadRemoteImages = useMutation({
+    mutationFn: (load: boolean) => {
+      saveLoadRemoteImages(load);
+      return Promise.resolve(load);
+    },
+    onSuccess: (load) => {
+      queryClient.setQueryData(['loadRemoteImages'], load);
+      // The stake pool list holds token image URLs, and its key has no setting in it.
+      queryClient.removeQueries({ queryKey: ['stakePools'] });
+    },
+  });
+  return { loadRemoteImages, setLoadRemoteImages };
 };

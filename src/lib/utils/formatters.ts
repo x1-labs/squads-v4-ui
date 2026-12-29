@@ -1,4 +1,4 @@
-import { NativeSymbol } from '@/lib/network';
+import type { NativeSymbol } from '@/lib/network';
 
 /**
  * Number of decimals in the native token. Identical on X1 and Solana — both
@@ -8,7 +8,14 @@ import { NativeSymbol } from '@/lib/network';
 const NATIVE_DECIMALS = 9;
 
 /**
- * Format lamports as an amount of the chain's native token.
+ * Amounts always use this locale. With a browser locale that groups with a dot,
+ * 1,234 and 1.234 would look the same.
+ */
+const AMOUNT_LOCALE = 'en-US';
+
+/**
+ * Format lamports as an exact amount of the chain's native token, with no
+ * rounding. For lists and totals use `formatNativeAmountCompact`.
  *
  * The symbol is passed in rather than baked in: the same bundle serves X1
  * (XNT) and Solana (SOL). Components read it from `useNativeSymbol()`.
@@ -21,26 +28,7 @@ export function formatNativeAmount(
     return `0 ${symbol}`;
   }
 
-  const lamportsBigInt = typeof lamports === 'bigint' ? lamports : BigInt(lamports.toString());
-  const divisor = BigInt(10 ** NATIVE_DECIMALS);
-
-  const wholePart = lamportsBigInt / divisor;
-  const fractionalPart = lamportsBigInt % divisor;
-
-  // Format fractional part with leading zeros
-  const fractionalStr = fractionalPart.toString().padStart(NATIVE_DECIMALS, '0');
-
-  // Remove trailing zeros and decimal point if not needed
-  const trimmedFractional = fractionalStr.replace(/0+$/, '');
-
-  if (trimmedFractional === '') {
-    return `${wholePart.toLocaleString()} ${symbol}`;
-  }
-
-  // Limit to 2 decimal places
-  const limitedFractional = trimmedFractional.substring(0, 2);
-
-  return `${wholePart.toLocaleString()}.${limitedFractional} ${symbol}`;
+  return formatTokenAmount(lamports, NATIVE_DECIMALS, symbol);
 }
 
 /**
@@ -54,10 +42,11 @@ export function formatTokenAmount(
   const amountBigInt = typeof amount === 'bigint' ? amount : BigInt(amount.toString());
 
   if (decimals === 0) {
-    return symbol ? `${amountBigInt.toLocaleString()} ${symbol}` : amountBigInt.toLocaleString();
+    const whole = amountBigInt.toLocaleString(AMOUNT_LOCALE);
+    return symbol ? `${whole} ${symbol}` : whole;
   }
 
-  const divisor = BigInt(10 ** decimals);
+  const divisor = BigInt(10) ** BigInt(decimals);
   const wholePart = amountBigInt / divisor;
   const fractionalPart = amountBigInt % divisor;
 
@@ -68,11 +57,11 @@ export function formatTokenAmount(
   const trimmedFractional = fractionalStr.replace(/0+$/, '');
 
   if (trimmedFractional === '') {
-    const result = wholePart.toLocaleString();
+    const result = wholePart.toLocaleString(AMOUNT_LOCALE);
     return symbol ? `${result} ${symbol}` : result;
   }
 
-  const result = `${wholePart.toLocaleString()}.${trimmedFractional}`;
+  const result = `${wholePart.toLocaleString(AMOUNT_LOCALE)}.${trimmedFractional}`;
   return symbol ? `${result} ${symbol}` : result;
 }
 
@@ -128,60 +117,63 @@ export function formatNativeAmountCompact(
   }
 }
 
+/** A bigint, or a BN from any copy of bn.js (minified builds lose the class name). */
+function toInteger(value: any): bigint | undefined {
+  if (typeof value === 'bigint') return value;
+  if (value && typeof value === 'object' && 'words' in value && 'negative' in value) {
+    return BigInt(value.toString(10));
+  }
+  return undefined;
+}
+
+/**
+ * Copy of `value` for `JSON.stringify`, which shows a BN as hex with no prefix,
+ * throws on a bigint, and lists the bytes of a buffer one by one.
+ */
+function toDisplayValue(value: any): any {
+  const integer = toInteger(value);
+  if (integer !== undefined) return integer.toString();
+  if (!value || typeof value !== 'object') return value;
+  if (typeof value.toBase58 === 'function') return value.toBase58();
+  if (value instanceof Uint8Array) return `0x${Buffer.from(value).toString('hex')}`;
+  if (Array.isArray(value)) return value.map(toDisplayValue);
+  return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, toDisplayValue(v)]));
+}
+
 /**
  * Format instruction argument values for display
  */
 export function formatInstructionValue(value: any, key?: string): string {
   if (value === null || value === undefined) return 'null';
 
-  // Handle BN (BigNumber) objects from Anchor
-  if (typeof value === 'object' && value.constructor && value.constructor.name === 'BN') {
-    const decimalStr = value.toString(10);
-    // Add thousand separators
-    const num = BigInt(decimalStr);
-    return num.toLocaleString();
-  }
+  const integer = toInteger(value);
+  if (integer !== undefined) return integer.toLocaleString(AMOUNT_LOCALE);
 
   // Handle hex strings that might represent numbers
   if (typeof value === 'object' && value.hex) {
     try {
       const num = BigInt('0x' + value.hex);
-      return num.toLocaleString();
+      return num.toLocaleString(AMOUNT_LOCALE);
     } catch {
       return value.hex;
     }
   }
 
   if (typeof value === 'object') {
-    if (Array.isArray(value)) {
-      // Special handling for actions array in config transactions
-      if (key === 'actions') {
-        return JSON.stringify(value, null, 2);
-      }
-      // For other arrays, show a summary if small, otherwise just count
-      if (value.length <= 3) {
-        return JSON.stringify(value, null, 2);
-      }
-      return `[${value.length} items]\n${JSON.stringify(value, null, 2)}`;
-    }
+    const display = toDisplayValue(value);
+    if (typeof display === 'string') return display;
 
-    // Check if the object has a toString method that isn't the default Object.toString
-    if (value.toString && value.toString !== Object.prototype.toString) {
-      const str = value.toString();
-      // If it looks like a number string, format it
-      if (/^\d+$/.test(str)) {
-        const num = BigInt(str);
-        return num.toLocaleString();
-      }
-      return str;
+    const text = JSON.stringify(display, null, 2);
+    // Show a count for longer arrays, except the actions of a config transaction
+    if (Array.isArray(display) && key !== 'actions' && display.length > 3) {
+      return `[${display.length} items]\n${text}`;
     }
-
-    return JSON.stringify(value, null, 2);
+    return text;
   }
 
   // Handle regular numbers
   if (typeof value === 'number') {
-    return value.toLocaleString();
+    return Number.isInteger(value) ? value.toLocaleString(AMOUNT_LOCALE) : String(value);
   }
 
   return String(value);

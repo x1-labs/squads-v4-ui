@@ -2,9 +2,19 @@ import React from 'react';
 import { InstructionSummaryProps } from '@/lib/instructions/types';
 import { AddressWithButtons } from '@/components/AddressWithButtons';
 import { DelegationConfigAccount } from '@/lib/delegation/accounts';
-import { DetailBlock, Field, SummaryShell, Tone, accountByName } from './shared';
+import { isSelfHandover } from '@/lib/instructions/currentState';
+import {
+  DetailBlock,
+  Field,
+  ReadNotice,
+  SummaryShell,
+  Tone,
+  accountByName,
+  readPubkeyArg,
+  useCautiousTone,
+  useMatchNote,
+} from './shared';
 import { useDelegationConfig } from './hooks';
-import { readPubkeyArg } from '../shared';
 
 const SYSTEM_PROGRAM = '11111111111111111111111111111111';
 
@@ -34,6 +44,7 @@ interface AuthorityChangeProps extends InstructionSummaryProps {
 const AuthorityChangeSummary: React.FC<AuthorityChangeProps> = ({
   instruction,
   connection,
+  priorInstructions,
   icon,
   title,
   role,
@@ -42,24 +53,35 @@ const AuthorityChangeSummary: React.FC<AuthorityChangeProps> = ({
   configKey,
   tone,
 }) => {
-  const { config, loading } = useDelegationConfig(instruction, connection);
+  const { config, loading } = useDelegationConfig(instruction, connection, priorInstructions);
 
   const newAuthority = readPubkeyArg(instruction.args?.[argKey]);
   const currentAuthority = readPubkeyArg(config?.[configKey]);
   const signer = accountByName(instruction, 'authority', 1);
-  const isNoop = Boolean(newAuthority && currentAuthority && newAuthority === currentAuthority);
+  // Only the admin may sign, so handing the admin role to the signer never changes it.
+  const toSelf = configKey === 'authority' && isSelfHandover(signer, newAuthority);
+  const matchNote = useMatchNote(
+    !toSelf && newAuthority !== undefined && newAuthority === currentAuthority,
+    `hand the ${role} role to this key`,
+    configKey === 'authority' ? 'if the signer is the admin by then' : 'whoever holds it then'
+  );
 
+  const shownTone = useCautiousTone(tone, config, loading);
   const subtitle = loading
     ? `Reassigns the ${role} role…`
-    : isNoop
-      ? `Already the ${role} — this proposal changes nothing`
-      : isUnset(currentAuthority) && config
-        ? `Assigns the ${role} role, which is currently unset`
-        : `Hands the ${role} role to a new key`;
+    : toSelf
+      ? 'The new admin is the signer, who must already be the admin, so this cannot change who the admin is'
+      : (matchNote ??
+        (isUnset(newAuthority) && newAuthority
+          ? `Removes the ${role}`
+          : isUnset(currentAuthority) && config
+            ? `Assigns the ${role} role, which is currently unset`
+            : `Hands the ${role} role to a new key`));
 
   return (
-    <SummaryShell icon={icon} title={title} subtitle={subtitle} tone={isNoop ? 'gray' : tone}>
+    <SummaryShell icon={icon} title={title} subtitle={subtitle} tone={shownTone}>
       <DetailBlock>
+        <ReadNotice what="current delegation config" value={config} loading={loading} />
         {config && (
           <Field
             label={`Current ${role}`}

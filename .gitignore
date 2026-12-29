@@ -3,7 +3,9 @@ dist/
 .idea/
 squads-public-verify/
 # Env files (incl. per-network .env.testnet / .env.mainnet / .env.solana-mainnet).
-# These hold secrets (RPC keys, Vercel tokens) and must never be committed.
+# They can hold secrets such as Vercel tokens and must never be committed.
+# APP_* values are NOT secret once built: webpack writes them into the public
+# bundle, so an RPC URL with a key in it needs origin and rate limits.
 .env
 .env.*
 !.env.example

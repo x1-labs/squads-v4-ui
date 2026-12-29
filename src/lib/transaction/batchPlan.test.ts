@@ -1,0 +1,327 @@
+import { describe, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { Keypair, PublicKey, SystemProgram } from '@solana/web3.js';
+import type { AccountInfo, Connection } from '@solana/web3.js';
+import * as multisig from '@sqds/multisig';
+import {
+  approvalStep,
+  batchApprovalStep,
+  planBatchApprovals,
+  planBatchExecutes,
+} from './batchPlan.ts';
+
+const { PROGRAM_ID, accounts } = multisig;
+const key = () => Keypair.generate().publicKey;
+const squad = key();
+const member = key();
+const other = key();
+const [vault] = multisig.getVaultPda({ multisigPda: squad, index: 0 });
+const now = Math.floor(Date.now() / 1000);
+
+type Kind = 'vault' | 'config' | 'batch';
+type Status = multisig.generated.ProposalStatus['__kind'];
+
+interface Queued {
+  kind?: Kind | null;
+  /** Null when the proposal does not exist. */
+  status: Status | null;
+  approvedAt?: number;
+  approved?: PublicKey[];
+  rejected?: PublicKey[];
+  cancelled?: PublicKey[];
+  /** The wallet that the vault transaction spends from. */
+  payer?: PublicKey;
+}
+
+function transactionData(kind: Kind, index: number, payer: PublicKey): Buffer {
+  const common = { multisig: squad, creator: other, index, bump: 255 };
+  if (kind === 'config') {
+    const actions = [{ __kind: 'ChangeThreshold' as const, newThreshold: 1 }];
+    return accounts.ConfigTransaction.fromArgs({ ...common, actions }).serialize()[0];
+  }
+  const vaultArgs = { ...common, vaultIndex: 0, vaultBump: 254 };
+  if (kind === 'batch') {
+    const counts = { size: 2, executedTransactionIndex: 0 };
+    return accounts.Batch.fromArgs({ ...vaultArgs, ...counts }).serialize()[0];
+  }
+  const signers = payer.equals(vault) ? [vault] : [vault, payer];
+  return accounts.VaultTransaction.fromArgs({
+    ...vaultArgs,
+    ephemeralSignerBumps: new Uint8Array(),
+    message: {
+      numSigners: signers.length,
+      numWritableSigners: signers.length,
+      numWritableNonSigners: 1,
+      accountKeys: [...signers, other, SystemProgram.programId],
+      instructions: [
+        {
+          programIdIndex: signers.length + 1,
+          accountIndexes: Uint8Array.of(signers.length - 1, signers.length),
+          data: new Uint8Array(),
+        },
+      ],
+      addressTableLookups: [],
+    },
+  }).serialize()[0];
+}
+
+/** A chain on which the squad has these transactions, by index. */
+function chain(
+  transactions: Record<number, Queued>,
+  { staleTransactionIndex = 0, timeLock = 0 } = {}
+) {
+  const byAddress = new Map<string, AccountInfo<Buffer>>();
+  const put = (address: PublicKey, data: Buffer) =>
+    byAddress.set(address.toBase58(), {
+      data,
+      owner: PROGRAM_ID,
+      executable: false,
+      lamports: 1,
+      rentEpoch: 0,
+    });
+  put(
+    squad,
+    accounts.Multisig.fromArgs({
+      createKey: other,
+      configAuthority: PublicKey.default,
+      threshold: 2,
+      timeLock,
+      transactionIndex: 99,
+      staleTransactionIndex,
+      rentCollector: null,
+      bump: 255,
+      members: [{ key: member, permissions: { mask: 7 } }],
+    }).serialize()[0]
+  );
+  for (const [k, tx] of Object.entries(transactions)) {
+    const index = Number(k);
+    const kind = tx.kind === undefined ? 'vault' : tx.kind;
+    if (kind) {
+      const [address] = multisig.getTransactionPda({ multisigPda: squad, index: BigInt(index) });
+      put(address, transactionData(kind, index, tx.payer ?? vault));
+    }
+    if (tx.status) {
+      const [address] = multisig.getProposalPda({
+        multisigPda: squad,
+        transactionIndex: BigInt(index),
+      });
+      const status =
+        tx.status === 'Executing'
+          ? { __kind: tx.status }
+          : { __kind: tx.status, timestamp: tx.approvedAt ?? now - 60 };
+      put(
+        address,
+        accounts.Proposal.fromArgs({
+          multisig: squad,
+          transactionIndex: index,
+          status,
+          bump: 255,
+          approved: tx.approved ?? [],
+          rejected: tx.rejected ?? [],
+          cancelled: tx.cancelled ?? [],
+        }).serialize()[0]
+      );
+    }
+  }
+  const getAccountInfo = async (address: PublicKey) => byAddress.get(address.toBase58()) ?? null;
+  const connection = {
+    getAccountInfo,
+    getMultipleAccountsInfo: (addresses: PublicKey[]) => Promise.all(addresses.map(getAccountInfo)),
+  } as unknown as Connection;
+  return { connection, multisigPda: squad, programId: PROGRAM_ID, member };
+}
+
+const deadRpc = {
+  connection: {
+    getMultipleAccountsInfo: async () => {
+      throw new Error('429 Too Many Requests');
+    },
+  } as unknown as Connection,
+  multisigPda: squad,
+  programId: PROGRAM_ID,
+  member,
+};
+
+describe('planBatchExecutes', () => {
+  const plan = async (transactions: Record<number, Queued>, options = {}) => {
+    const items = Object.keys(transactions).map((k) => ({ transactionIndex: Number(k) }));
+    const { ready, leftOut } = await planBatchExecutes(items, chain(transactions, options));
+    return {
+      ready: ready.map(({ item }) => item.transactionIndex),
+      leftOut: Object.fromEntries(leftOut.map((l) => [l.item.transactionIndex, l.reason])),
+    };
+  };
+
+  test('keeps approved vault and config transactions, in queue order', async () => {
+    const result = await plan({
+      7: { status: 'Approved' },
+      8: { status: 'Approved', kind: 'config' },
+    });
+    assert.deepEqual(result, { ready: [7, 8], leftOut: {} });
+  });
+
+  test('leaves out what is no longer approved', async () => {
+    const { ready, leftOut } = await plan({
+      1: { status: 'Executed' },
+      2: { status: 'Cancelled' },
+      3: { status: 'Active' },
+      4: { status: null },
+      5: { status: 'Approved', kind: null },
+      6: { status: 'Approved' },
+    });
+    assert.deepEqual(ready, [6]);
+    assert.match(leftOut[1], /executed/);
+    assert.match(leftOut[2], /canceled/);
+    assert.match(leftOut[3], /active, not approved/);
+    assert.match(leftOut[4], /no proposal/);
+    assert.match(leftOut[5], /no longer exists/);
+  });
+
+  // The list hides Execute for these, though the program would still run them.
+  test('leaves out a stale proposal and one the member voted against', async () => {
+    const { ready, leftOut } = await plan(
+      {
+        5: { status: 'Approved' },
+        6: { status: 'Approved', cancelled: [member] },
+        7: { status: 'Approved', rejected: [member] },
+        8: { status: 'Approved', rejected: [other], cancelled: [other] },
+      },
+      { staleTransactionIndex: 5 }
+    );
+    assert.deepEqual(ready, [8]);
+    assert.match(leftOut[5], /stale/);
+    assert.match(leftOut[6], /voted to cancel/);
+    assert.match(leftOut[7], /rejected/);
+  });
+
+  test('leaves out a proposal whose time lock still runs', async () => {
+    const { ready, leftOut } = await plan(
+      {
+        1: { status: 'Approved', approvedAt: now - 10 },
+        2: { status: 'Approved', approvedAt: now - 9999 },
+      },
+      { timeLock: 3600 }
+    );
+    assert.deepEqual(ready, [2]);
+    assert.match(leftOut[1], /[Tt]ime lock/);
+  });
+
+  test("leaves out a Squads batch and what uses the member's own signature", async () => {
+    const { ready, leftOut } = await plan({
+      1: { status: 'Approved', kind: 'batch' },
+      2: { status: 'Approved', payer: member },
+      3: { status: 'Approved' },
+    });
+    assert.deepEqual(ready, [3]);
+    assert.match(leftOut[1], /Squads batch/);
+    assert.match(leftOut[2], /your own wallet/);
+  });
+
+  test('fails when the proposals cannot be read', async () => {
+    await assert.rejects(
+      planBatchExecutes([{ transactionIndex: 1 }], deadRpc),
+      /nothing was sent.*429/i
+    );
+  });
+});
+
+describe('batchApprovalStep', () => {
+  test('approves only a batch that was already final when the member saw it', () => {
+    assert.equal(batchApprovalStep('Active', 'Active'), 'approve');
+    assert.equal(batchApprovalStep('Draft', 'Draft'), 'activate');
+    assert.equal(batchApprovalStep('Draft', 'Active'), 'review');
+    assert.equal(batchApprovalStep('None', 'Draft'), 'activate');
+    assert.equal(batchApprovalStep('None', 'Active'), 'review');
+  });
+
+  // Transactions can be added only while a Draft proposal exists, so a batch
+  // without a proposal is empty, and creating the proposal as Active keeps it so.
+  test('approves a batch that has no proposal yet', () => {
+    assert.equal(batchApprovalStep('None', 'None'), 'approve');
+  });
+});
+
+describe('approvalStep', () => {
+  const step = (tx: Queued, seen: string) => approvalStep(1, seen, chain({ 1: tx }));
+
+  test('approves a vault or config transaction in one step, even as a draft', async () => {
+    assert.equal(await step({ status: 'Draft' }, 'Draft'), 'approve');
+    assert.equal(await step({ status: null, kind: 'config' }, 'None'), 'approve');
+  });
+
+  test('never approves a batch that the page showed as a draft', async () => {
+    assert.equal(await step({ status: 'Draft', kind: 'batch' }, 'Draft'), 'activate');
+    assert.equal(await step({ status: 'Active', kind: 'batch' }, 'Draft'), 'review');
+  });
+
+  test('fails when it cannot read what the transaction is', async () => {
+    await assert.rejects(step({ status: null, kind: null }, 'None'), /no longer exists/);
+    await assert.rejects(approvalStep(1, 'Draft', deadRpc), /nothing was sent/);
+  });
+});
+
+describe('planBatchApprovals', () => {
+  const plan = async (transactions: Record<number, Queued & { seen?: string }>, options = {}) => {
+    const items = Object.entries(transactions).map(([k, tx]) => ({
+      transactionIndex: Number(k),
+      proposalStatus: tx.seen ?? tx.status ?? 'None',
+    }));
+    const { ready, leftOut } = await planBatchApprovals(items, chain(transactions, options));
+    return {
+      ready: ready.map((item) => [item.transactionIndex, item.proposalStatus]),
+      leftOut: Object.fromEntries(leftOut.map((l) => [l.item.transactionIndex, l.reason])),
+    };
+  };
+
+  test('keeps open proposals with their status on chain, not the queued one', async () => {
+    const { ready, leftOut } = await plan({
+      1: { status: 'Active', seen: 'None' },
+      2: { status: 'Draft' },
+      3: { status: null, kind: 'config' },
+      4: { status: 'Active', kind: 'batch' },
+    });
+    assert.deepEqual(ready, [
+      [1, 'Active'],
+      [2, 'Draft'],
+      [3, 'None'],
+      [4, 'Active'],
+    ]);
+    assert.deepEqual(leftOut, {});
+  });
+
+  test('leaves out a Squads batch that was a draft when it was queued', async () => {
+    const { ready, leftOut } = await plan({
+      1: { status: 'Draft', kind: 'batch' },
+      2: { status: 'Active', kind: 'batch', seen: 'Draft' },
+    });
+    assert.deepEqual(ready, []);
+    assert.match(leftOut[1], /draft/);
+    assert.match(leftOut[2], /draft/);
+  });
+
+  test('leaves out what the member cannot or need not approve', async () => {
+    const { ready, leftOut } = await plan(
+      {
+        1: { status: 'Active' },
+        2: { status: 'Active', approved: [member] },
+        3: { status: 'Approved' },
+        4: { status: null, kind: null },
+        5: { status: 'Active', rejected: [member] },
+      },
+      { staleTransactionIndex: 1 }
+    );
+    assert.deepEqual(ready, []);
+    assert.match(leftOut[1], /stale/);
+    assert.match(leftOut[2], /already approved/);
+    assert.match(leftOut[3], /no longer open/);
+    assert.match(leftOut[4], /no longer exists/);
+    assert.match(leftOut[5], /rejected/);
+  });
+
+  test('fails when the proposals cannot be read', async () => {
+    await assert.rejects(
+      planBatchApprovals([{ transactionIndex: 1, proposalStatus: 'None' }], deadRpc),
+      /nothing was sent.*429/i
+    );
+  });
+});

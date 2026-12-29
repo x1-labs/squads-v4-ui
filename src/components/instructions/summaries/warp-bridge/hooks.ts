@@ -1,15 +1,14 @@
-import { Connection } from '@solana/web3.js';
+import { Connection, PublicKey } from '@solana/web3.js';
 import { DecodedInstruction } from '@/lib/transaction/simpleDecoder';
 import {
   BridgeConfigAccount,
   BridgeRolesAccount,
-  BridgeVaultAccount,
   GuardianSetAccount,
   RecoveryPolicyAccount,
   TokenRegistryAccount,
   fetchBridgeConfig,
   fetchBridgeRoles,
-  fetchBridgeVault,
+  fetchBridgeVaultAt,
   fetchGuardianSet,
   fetchTokenRegistry,
   fetchTokenRegistryAt,
@@ -30,58 +29,94 @@ import {
 } from '@/lib/warpBridge/preflight';
 import { enumVariantName, formatCounterparty, toBigInt } from '@/lib/warpBridge/values';
 import { decodeSymbol } from '@/lib/warpBridge/values';
+import { MintInfo, VaultFacts, readMintInfo, vaultBefore } from '@/lib/warpBridge/tokenChecks';
+import { Read } from '@/lib/accountState';
+import { useAccountRead } from '../useAccountRead';
 import { useProgramAccount } from '../useProgramAccount';
-import { readPubkeyArg } from '../shared';
+import { accountByName, readPubkeyArg } from '../shared';
 
 /** Current bridge `Config` for the deployment an instruction targets. */
 export function useBridgeConfig(
   instruction: DecodedInstruction,
   connection: Connection
-): { config: BridgeConfigAccount | null; loading: boolean } {
-  const { data, loading } = useProgramAccount(`bridge-config:${instruction.programId}`, () =>
+): { config: Read<BridgeConfigAccount>; loading: boolean } {
+  const { value, loading } = useAccountRead(`bridge-config:${instruction.programId}`, () =>
     fetchBridgeConfig(connection, instruction.programId)
   );
-  return { config: data, loading };
+  return { config: value, loading };
 }
 
 /** Current delegated `Roles`. */
 export function useBridgeRoles(
   instruction: DecodedInstruction,
   connection: Connection
-): { roles: BridgeRolesAccount | null; loading: boolean } {
-  const { data, loading } = useProgramAccount(`bridge-roles:${instruction.programId}`, () =>
+): { roles: Read<BridgeRolesAccount>; loading: boolean } {
+  const { value, loading } = useAccountRead(`bridge-roles:${instruction.programId}`, () =>
     fetchBridgeRoles(connection, instruction.programId)
   );
-  return { roles: data, loading };
+  return { roles: value, loading };
 }
 
 /** Current v2 `GuardianSet`. */
 export function useGuardianSet(
   instruction: DecodedInstruction,
   connection: Connection
-): { guardianSet: GuardianSetAccount | null; loading: boolean } {
-  const { data, loading } = useProgramAccount(`guardian-set:${instruction.programId}`, () =>
+): { guardianSet: Read<GuardianSetAccount>; loading: boolean } {
+  const { value, loading } = useAccountRead(`guardian-set:${instruction.programId}`, () =>
     fetchGuardianSet(connection, instruction.programId)
   );
-  return { guardianSet: data, loading };
+  return { guardianSet: value, loading };
 }
 
-/** Current `Vault` for a token. */
+/**
+ * The `Vault` that `set_vault_balance` writes, found by its account address
+ * because the instruction names no mint, plus the registry entry of its token.
+ */
 export function useBridgeVault(
   instruction: DecodedInstruction,
   connection: Connection,
-  localMint?: string
-): { vault: BridgeVaultAccount | null; loading: boolean } {
-  const { data, loading } = useProgramAccount(
-    localMint && `bridge-vault:${instruction.programId}:${localMint}`,
-    () => fetchBridgeVault(connection, instruction.programId, localMint!)
+  priorInstructions?: DecodedInstruction[]
+): { vault: Read<VaultFacts>; registry: Read<TokenRegistryAccount>; loading: boolean } {
+  const { programId } = instruction;
+  const address = accountByName(instruction, 'vault', 1);
+  const { value, loading: vaultLoading } = useAccountRead(
+    address && `bridge-vault:${address}`,
+    () => fetchBridgeVaultAt(connection, address!)
   );
-  return { vault: data, loading };
+  const vault = vaultBefore(
+    value && { mint: value.token_mint.toBase58(), totalLocked: toBigInt(value.total_locked) },
+    priorInstructions,
+    programId,
+    address
+  );
+  const mint = vault?.mint;
+  const { value: registry, loading: registryLoading } = useAccountRead(
+    mint && `token-registry:${programId}:${mint}`,
+    () => fetchTokenRegistry(connection, programId, mint!)
+  );
+  return { vault, registry, loading: vaultLoading || registryLoading };
+}
+
+/** The mint account of a token being registered, straight from the chain. */
+export function useMintInfo(connection: Connection, mint: string | undefined): MintInfo {
+  const { data } = useProgramAccount<MintInfo>(
+    mint && `bridge-mint:${connection.rpcEndpoint}:${mint}`,
+    async () => {
+      try {
+        const address = new PublicKey(mint!);
+        return readMintInfo(address, await connection.getAccountInfo(address));
+      } catch (error) {
+        console.warn('Failed to read the mint of a bridge token:', error);
+        return { state: 'failed' };
+      }
+    }
+  );
+  return data ?? { state: mint ? 'loading' : 'failed' };
 }
 
 export interface BridgeTokenContext {
-  /** The token's registry entry, when it is already registered. */
-  registry: TokenRegistryAccount | null;
+  /** The token's registry entry: null when not registered, undefined when not read. */
+  registry: Read<TokenRegistryAccount>;
   /** Decimals from the registry, or from the instruction when registering. */
   decimals: number | null;
   /** Symbol from the registry, or from the instruction when registering. */
@@ -104,7 +139,7 @@ export function useBridgeToken(
     readPubkeyArg(instruction.args?.local_mint) ??
     instruction.accounts?.find((account) => account.name === 'token_mint')?.pubkey;
 
-  const { data: registry, loading } = useProgramAccount(
+  const { value: registry, loading } = useAccountRead(
     localMint && `token-registry:${instruction.programId}:${localMint}`,
     () => fetchTokenRegistry(connection, instruction.programId, localMint!)
   );
@@ -135,7 +170,7 @@ export function useBridgeTokenFromRegistryAccount(
     (account) => account.name === 'token_registry'
   )?.pubkey;
 
-  const { data: registry, loading } = useProgramAccount(
+  const { value: registry, loading } = useAccountRead(
     registryAddress && `token-registry-at:${instruction.programId}:${registryAddress}`,
     () => fetchTokenRegistryAt(connection, registryAddress!)
   );

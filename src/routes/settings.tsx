@@ -2,6 +2,7 @@ import SetProgramIdInput from '@/components/SetProgramIdInput';
 import SetRpcUrlInput from '@/components/SetRpcUrlnput';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import SetExplorerInput from '../components/SetExplorerInput';
+import LoadRemoteImagesInput from '@/components/LoadRemoteImagesInput';
 import { ThemeSelector } from '@/components/ThemeSelector';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { Suspense } from 'react';
@@ -47,6 +48,18 @@ const SettingsPage = () => {
               </CardHeader>
               <CardContent>
                 <SetExplorerInput />
+              </CardContent>
+            </Card>
+            <Card>
+              <CardHeader>
+                <CardTitle>Images</CardTitle>
+                <CardDescription>
+                  Token creators and validators choose where their images are hosted. When this is
+                  on, those hosts can see your IP address and when you use this app.
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <LoadRemoteImagesInput />
               </CardContent>
             </Card>
           </div>

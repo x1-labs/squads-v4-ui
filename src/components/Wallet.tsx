@@ -3,7 +3,8 @@ import React, { FC, useCallback, useMemo } from 'react';
 import { ConnectionProvider, WalletProvider } from '@solana/wallet-adapter-react';
 import { WalletModalProvider } from '@solana/wallet-adapter-react-ui';
 import { WalletError } from '@solana/wallet-adapter-base';
-import { TorusWalletAdapter, LedgerWalletAdapter } from '@solana/wallet-adapter-wallets';
+import { LedgerWalletAdapter } from '@solana/wallet-adapter-ledger';
+import { TorusWalletAdapter } from '@solana/wallet-adapter-torus';
 import { getRpcUrl } from '@/hooks/useSettings';
 import { useWalletAutoReconnect } from '@/hooks/useWalletAutoReconnect';
 

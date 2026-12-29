@@ -1,3 +1,5 @@
+Compare these with the output of `./scripts/generate-hash.sh`, run on the listed commit.
+
 | Commit | Hash |
 |--------|------|
 |`fda8058008c1015a81b182657aaf6cbb21e9229d`|`c7b282cb2481b09baafee4fa54739f866a2275148b1577a81794abbc9639a6df`|
@@ -5,3 +7,6 @@
 |`5c909195463419e01b581d3cd62016d28def31db`| `e82894e5511c41739b7b04668691d63332c6d6309240cdbe019e8767b479b2da`|
 |`57fd8e803ec975cc0ca06923c3564571ec1aad16`|`2206f7c3631cfb20b890b7f299359ef3d64c8d4287e9d5f790eef4fc06237068`|
 |`0b7ffb3ea313b8641a3bf415db2cfad7759af753`|`8729bd7ec00311c1f68839f4e9deb016df4676d03a204558433e81d2b2a6894f`
+
+Commits before `scripts/hash-dir.sh` was added use an older hash, which covers the contents of the
+files but not their names. The scripts of the listed commit compute it.

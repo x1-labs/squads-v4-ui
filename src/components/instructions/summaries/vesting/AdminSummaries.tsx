@@ -13,7 +13,8 @@ import {
   emptyPreflight,
 } from '@/lib/vesting/preflight';
 import { describeSchedule, scheduleName } from '@/lib/vesting/values';
-import { netTransferTo, priorGrants } from '@/lib/vesting/priorEffects';
+import { netTransferTo, priorGrants, treasuryAbsence } from '@/lib/vesting/priorEffects';
+import { isSelfHandover } from '@/lib/instructions/currentState';
 import {
   DetailBlock,
   Field,
@@ -21,6 +22,7 @@ import {
   PreflightBlock,
   SummaryShell,
   accountByName,
+  useMatchNote,
   usePreflightHeadline,
   readPubkeyArg,
 } from './shared';
@@ -83,8 +85,10 @@ export const VestingInitializeTreasurySummary: React.FC<InstructionSummaryProps>
 export const VestingPauseSummary: React.FC<InstructionSummaryProps> = ({
   instruction,
   connection,
+  priorInstructions,
 }) => {
   const { treasury, loading } = useVestingTreasury(instruction, connection);
+  const absence = treasuryAbsence(treasury, priorInstructions, instruction.programId);
   const pausing = instruction.args?.paused === true;
   const admin = accountByName(instruction, 'admin', 1);
 
@@ -94,15 +98,18 @@ export const VestingPauseSummary: React.FC<InstructionSummaryProps> = ({
     accountByName(instruction, 'treasury', 0),
     getTreasuryPda(instruction.programId).toBase58()
   );
-  checkAdminGuards(preflight, treasuryFacts(treasury), admin, false);
-  const isNoop = Boolean(treasury && treasury.paused === pausing);
+  checkAdminGuards(preflight, treasuryFacts(treasury), admin, false, absence);
+  const matchNote = useMatchNote(
+    treasury?.paused === pausing,
+    pausing ? 'stop all claims and grant changes' : 'reopen claims and grant changes'
+  );
   const headline = usePreflightHeadline(preflight, loading, {
-    subtitle: isNoop
-      ? `Already ${pausing ? 'paused' : 'unpaused'} — this proposal changes nothing`
-      : pausing
+    subtitle:
+      matchNote ??
+      (pausing
         ? 'Stops all claims and every grant change until unpaused'
-        : 'Reopens claims and grant changes',
-    tone: isNoop ? 'gray' : pausing ? 'red' : 'green',
+        : 'Reopens claims and grant changes'),
+    tone: pausing ? 'red' : 'green',
   });
 
   return (
@@ -135,8 +142,10 @@ export const VestingPauseSummary: React.FC<InstructionSummaryProps> = ({
 export const VestingTransferAdminSummary: React.FC<InstructionSummaryProps> = ({
   instruction,
   connection,
+  priorInstructions,
 }) => {
   const { treasury, loading } = useVestingTreasury(instruction, connection);
+  const absence = treasuryAbsence(treasury, priorInstructions, instruction.programId);
   const newAdmin = readPubkeyArg(instruction.args?.new_admin);
   const signer = accountByName(instruction, 'admin', 1);
   const currentAdmin = treasury?.admin?.toBase58();
@@ -147,13 +156,18 @@ export const VestingTransferAdminSummary: React.FC<InstructionSummaryProps> = ({
     accountByName(instruction, 'treasury', 0),
     getTreasuryPda(instruction.programId).toBase58()
   );
-  checkAdminGuards(preflight, treasuryFacts(treasury), signer, false);
-  const isNoop = Boolean(newAdmin && currentAdmin && newAdmin === currentAdmin);
+  checkAdminGuards(preflight, treasuryFacts(treasury), signer, false, absence);
+  const toSelf = isSelfHandover(signer, newAdmin);
+  const matchNote = useMatchNote(
+    !toSelf && newAdmin !== undefined && newAdmin === currentAdmin,
+    'hand full admin control to this key',
+    'if the signer is the admin by then'
+  );
   const headline = usePreflightHeadline(preflight, loading, {
-    subtitle: isNoop
-      ? 'Already the admin — this proposal changes nothing'
-      : 'Immediately hands full admin control of the vesting treasury to a new key',
-    tone: isNoop ? 'gray' : 'red',
+    subtitle: toSelf
+      ? 'The new admin is the signer, who must already be the admin, so this cannot change who the admin is'
+      : (matchNote ?? 'Immediately hands full admin control of the vesting treasury to a new key'),
+    tone: 'red',
   });
 
   return (
@@ -214,7 +228,13 @@ export const VestingActivateClaimsSummary: React.FC<InstructionSummaryProps> = (
     accountByName(instruction, 'treasury', 0),
     getTreasuryPda(instruction.programId).toBase58()
   );
-  checkAdminGuards(preflight, facts, signer, true);
+  checkAdminGuards(
+    preflight,
+    facts,
+    signer,
+    true,
+    treasuryAbsence(treasury, priorInstructions, instruction.programId)
+  );
   if (facts?.claimsActive) {
     preflight.rejections.push({
       error: 'InvalidState',

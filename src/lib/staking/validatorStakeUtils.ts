@@ -2,13 +2,20 @@ import {
   PublicKey,
   Connection,
   StakeProgram,
+  SystemProgram,
+  SYSVAR_CLOCK_PUBKEY,
+  SYSVAR_STAKE_HISTORY_PUBKEY,
   VoteProgram,
   LAMPORTS_PER_SOL,
   Authorized,
   Lockup,
   TransactionInstruction,
 } from '@solana/web3.js';
-import { getStakeActivation } from '@anza-xyz/solana-rpc-get-stake-activation';
+import {
+  getStakeAccount,
+  getStakeActivatingAndDeactivating,
+  getStakeHistory,
+} from '@anza-xyz/solana-rpc-get-stake-activation';
 
 /**
  * Validates that an address is a vote account (owned by the Vote program).
@@ -47,6 +54,26 @@ export interface StakeAccountInfo {
   rentExemptReserve: number;
   activeStake?: number;
   inactiveStake?: number;
+  staker: string;
+  withdrawer: string;
+  /** Set only while the lockup is in force. */
+  lockup?: StakeLockup;
+}
+
+/** While in force, a withdrawal needs the custodian's signature. */
+export interface StakeLockup {
+  /** Seconds. The lockup is in force until this time and `epoch` have both passed. */
+  unixTimestamp: number;
+  epoch: number;
+  custodian: string;
+}
+
+/**
+ * Whether the vault can withdraw from a listed account now. It is the staker of
+ * every listed account, but the funds belong to the withdrawer.
+ */
+export function canVaultWithdraw(account: StakeAccountInfo): boolean {
+  return account.withdrawer === account.staker && !account.lockup;
 }
 
 /**
@@ -97,146 +124,237 @@ async function fetchPreciseLamports(
   return map;
 }
 
+/** Epoch, time and stake history of the chain, read once for a whole list. */
+interface StakeClock {
+  epoch: number;
+  unixTimestamp: number;
+  stakeHistory: ReturnType<typeof getStakeHistory>;
+}
+
+const STAKE_CLOCK_KEYS = [SYSVAR_STAKE_HISTORY_PUBKEY, SYSVAR_CLOCK_PUBKEY];
+
+/** Reads the two accounts of `STAKE_CLOCK_KEYS`. Throws when one is missing. */
+function parseStakeClock([history, clock]: any[]): StakeClock {
+  const time = clock?.data?.parsed?.info;
+  if (!history || !time) throw new Error('Could not read the epoch and the stake history');
+  return {
+    epoch: Number(time.epoch),
+    unixTimestamp: Number(time.unixTimestamp),
+    stakeHistory: getStakeHistory({ value: history } as any),
+  };
+}
+
+/** `getStakeActivation` from the activation package, on data that is already loaded. */
+function computeActivation(account: any, { epoch, stakeHistory }: StakeClock) {
+  const { stake, meta } = getStakeAccount({ value: account } as any);
+  const { effective, activating, deactivating } = getStakeActivatingAndDeactivating(
+    stake!.delegation,
+    BigInt(epoch),
+    stakeHistory
+  );
+  let status: StakeAccountInfo['state'] = 'inactive';
+  if (deactivating > 0) status = 'deactivating';
+  else if (activating > 0) status = 'activating';
+  else if (effective > 0) status = 'active';
+  return {
+    status,
+    active: effective,
+    inactive: BigInt(account.lamports) - effective - meta.rentExemptReserve,
+  };
+}
+
+function lockupInForce(lockup: any, clock: StakeClock): StakeLockup | undefined {
+  const unixTimestamp = Number(lockup?.unixTimestamp ?? 0);
+  const epoch = Number(lockup?.epoch ?? 0);
+  if (unixTimestamp <= clock.unixTimestamp && epoch <= clock.epoch) return undefined;
+  return { unixTimestamp, epoch, custodian: lockup.custodian };
+}
+
+/** Null for an account that holds no stake (uninitialized). */
+function toStakeAccountInfo(
+  pubkey: PublicKey,
+  account: any,
+  clock: StakeClock,
+  exactLamports?: string
+): StakeAccountInfo | null {
+  const parsed = account.data?.parsed;
+  if (!parsed) throw new Error(`The RPC could not decode stake account ${pubkey.toBase58()}`);
+  const { meta, stake } = parsed.info ?? {};
+  const common = {
+    address: pubkey.toBase58(),
+    balance: account.lamports / LAMPORTS_PER_SOL,
+    balanceLamports: exactLamports ?? String(account.lamports),
+    rentExemptReserve: meta?.rentExemptReserve / LAMPORTS_PER_SOL,
+    staker: meta?.authorized.staker,
+    withdrawer: meta?.authorized.withdrawer,
+    lockup: lockupInForce(meta?.lockup, clock),
+  };
+
+  if (parsed.type === 'initialized') return { ...common, delegated: 0, state: 'inactive' };
+  if (parsed.type !== 'delegated') return null;
+
+  const stakeActivation = computeActivation(account, clock);
+
+  // Genesis/bootstrap stakes report activationEpoch = u64::MAX, which breaks the
+  // activation math of the package and makes it report them as `inactive`
+  // regardless of their real state. We correct that here.
+  const isGenesisStake = stake.delegation.activationEpoch === U64_MAX_STR;
+  const deactivationEpochStr = stake.delegation.deactivationEpoch;
+  if (isGenesisStake && deactivationEpochStr === U64_MAX_STR) {
+    // Not deactivated: a genesis stake is active from epoch 0.
+    // (Forcing 'active' only when NOT deactivated avoids re-deactivating an
+    // already-unstaked genesis stake, which fails with AlreadyDeactivated 0x2.)
+    stake.delegation.activationEpoch = '0';
+    stakeActivation.status = 'active';
+    stakeActivation.active = BigInt(stake.delegation.stake);
+    stakeActivation.inactive = BigInt(account.lamports) - stakeActivation.active;
+  } else if (
+    isGenesisStake &&
+    deactivationEpochStr &&
+    clock.epoch <= Number(deactivationEpochStr)
+  ) {
+    // Deactivated, but we're still AT (or before) the deactivation epoch: the full
+    // stake is still effective and only cools to 0 at deactivationEpoch + 1, so it
+    // is DEACTIVATING, not inactive. The package mis-reports it as inactive
+    // (activationEpoch = u64::MAX), so correct it — otherwise the UI offers a
+    // withdraw/close that the chain would reject (short by the whole stake). Once
+    // the current epoch > deactivationEpoch the stake has cooled and the package's
+    // 'inactive' is correct, so we leave it alone.
+    stakeActivation.status = 'deactivating';
+    stakeActivation.active = BigInt(stake.delegation.stake);
+    stakeActivation.inactive = BigInt(0);
+  }
+
+  return {
+    ...common,
+    delegated: stake.delegation.stake / LAMPORTS_PER_SOL,
+    state: stakeActivation.status,
+    delegatedValidator: stake.delegation.voter,
+    // Epochs live on `stake.delegation`, not `stake` — and are u64 strings
+    // (u64::MAX = "not deactivated"). Parse to numbers so callers can reason
+    // about the deactivation cooldown.
+    activationEpoch: parseEpoch(stake.delegation.activationEpoch),
+    deactivationEpoch: parseEpoch(stake.delegation.deactivationEpoch),
+    activeStake: Number(stakeActivation.active / BigInt(LAMPORTS_PER_SOL)),
+    inactiveStake: Number(stakeActivation.inactive / BigInt(LAMPORTS_PER_SOL)),
+  };
+}
+
+/** Offsets of the authorities in a stake account. */
+const STAKER_OFFSET = 12;
+const WITHDRAWER_OFFSET = 44;
+
+/**
+ * Stake accounts that belong to the vault: it is both the staker and the
+ * withdrawer. An account can still be locked, see `canVaultWithdraw`. The RPC
+ * applies both filters, so accounts that others create with the vault as the
+ * staker cannot slow this down. Throws when a read fails.
+ */
 export async function getStakeAccountsForVault(
   connection: Connection,
   vaultAddress: PublicKey
 ): Promise<StakeAccountInfo[]> {
-  try {
-    const accounts = (await connection.getParsedProgramAccounts(StakeProgram.programId, {
+  const bytes = vaultAddress.toBase58();
+  const [accounts, { value: clockAccounts }] = await Promise.all([
+    connection.getParsedProgramAccounts(StakeProgram.programId, {
       filters: [
-        {
-          memcmp: {
-            offset: 12,
-            bytes: vaultAddress.toBase58(),
-          },
-        },
+        { memcmp: { offset: STAKER_OFFSET, bytes } },
+        { memcmp: { offset: WITHDRAWER_OFFSET, bytes } },
       ],
-      // Disable JSON parsing to get raw response with string lamports
-    })) as any;
+    }),
+    connection.getMultipleParsedAccounts(STAKE_CLOCK_KEYS),
+  ]);
+  const clock = parseStakeClock(clockAccounts);
 
-    // Needed to correctly classify genesis stakes at their deactivation-epoch boundary
-    // (see the genesis handling below).
-    const { epoch: currentEpoch } = await connection.getEpochInfo();
+  // web3.js returns each account's `lamports` as a JS number, which rounds above
+  // 2^53 (any stake over ~9M native tokens). A close withdraws the EXACT balance,
+  // so an off-by-a-lamport amount becomes a reverting partial withdraw. Read those
+  // balances as strings so `balanceLamports` (and the close amount) stays precise.
+  const preciseLamports = await fetchPreciseLamports(
+    connection,
+    accounts
+      .filter(({ account }) => account.lamports > Number.MAX_SAFE_INTEGER)
+      .map(({ pubkey }) => pubkey)
+  );
 
-    // getParsedProgramAccounts returns each account's `lamports` as a JS number, which
-    // rounds above 2^53 (any stake over ~9M native tokens). A close withdraws the EXACT balance,
-    // so an off-by-a-lamport amount becomes a reverting partial withdraw. Read the exact
-    // lamports as strings so `balanceLamports` (and the close amount) stays precise.
-    const preciseLamports = await fetchPreciseLamports(
-      connection,
-      accounts.map((a: any) => a.pubkey as PublicKey)
-    );
-
-    const stakeAccounts: StakeAccountInfo[] = [];
-
-    for (const account of accounts) {
-      const parsedData = account.account.data as any;
-
-      if (parsedData.parsed?.type === 'delegated') {
-        const info = parsedData.parsed.info;
-        const stake = info.stake;
-        const meta = info.meta;
-
-        const stakeActivation = await getStakeActivation(connection as any, account.pubkey);
-
-        // Genesis/bootstrap stakes report activationEpoch = u64::MAX, which breaks
-        // getStakeActivation's activation math and makes it report them as `inactive`
-        // regardless of their real state. We correct that here.
-        const isGenesisStake = stake?.delegation?.activationEpoch === '18446744073709551615';
-        const deactivationEpochStr = stake?.delegation?.deactivationEpoch;
-        if (isGenesisStake && deactivationEpochStr === '18446744073709551615') {
-          // Not deactivated: a genesis stake is active from epoch 0.
-          // (Forcing 'active' only when NOT deactivated avoids re-deactivating an
-          // already-unstaked genesis stake, which fails with AlreadyDeactivated 0x2.)
-          stake.delegation.activationEpoch = '0';
-          stakeActivation.status = 'active';
-          stakeActivation.active = BigInt(stake.delegation.stake);
-          stakeActivation.inactive = BigInt(account.account.lamports) - stakeActivation.active;
-        } else if (
-          isGenesisStake &&
-          deactivationEpochStr &&
-          currentEpoch <= Number(deactivationEpochStr)
-        ) {
-          // Deactivated, but we're still AT (or before) the deactivation epoch: the full
-          // stake is still effective and only cools to 0 at deactivationEpoch + 1, so it
-          // is DEACTIVATING, not inactive. getStakeActivation mis-reports it as inactive
-          // (activationEpoch = u64::MAX), so correct it — otherwise the UI offers a
-          // withdraw/close that the chain would reject (short by the whole stake). Once
-          // currentEpoch > deactivationEpoch the stake has cooled and getStakeActivation's
-          // 'inactive' is correct, so we leave it alone.
-          stakeActivation.status = 'deactivating';
-          stakeActivation.active = BigInt(stake.delegation.stake);
-          stakeActivation.inactive = BigInt(0);
-        }
-
-        let state = 'inactive';
-        if (stakeActivation.status === 'active') state = 'active';
-        else if (stakeActivation.status === 'activating') state = 'activating';
-        else if (stakeActivation.status === 'deactivating') state = 'deactivating';
-
-        stakeAccounts.push({
-          address: account.pubkey.toBase58(),
-          balance: account.account.lamports / LAMPORTS_PER_SOL,
-          balanceLamports:
-            preciseLamports.get(account.pubkey.toBase58()) ?? String(account.account.lamports),
-          delegated: stake.delegation.stake / LAMPORTS_PER_SOL,
-          state: state as 'activating' | 'active' | 'deactivating' | 'inactive',
-          delegatedValidator: stake.delegation?.voter,
-          // Epochs live on `stake.delegation`, not `stake` — and are u64 strings
-          // (u64::MAX = "not deactivated"). Parse to numbers so callers can reason
-          // about the deactivation cooldown.
-          activationEpoch: parseEpoch(stake.delegation?.activationEpoch),
-          deactivationEpoch: parseEpoch(stake.delegation?.deactivationEpoch),
-          rentExemptReserve: meta.rentExemptReserve / LAMPORTS_PER_SOL,
-          activeStake: Number(stakeActivation.active / BigInt(LAMPORTS_PER_SOL)),
-          inactiveStake: Number(stakeActivation.inactive / BigInt(LAMPORTS_PER_SOL)),
-        });
-      } else if (parsedData.parsed?.type === 'initialized') {
-        const info = parsedData.parsed.info;
-        const meta = info.meta;
-        const stake = info?.stake;
-
-        const delegated = stake?.delegation?.stake ? stake.delegation.stake / LAMPORTS_PER_SOL : 0;
-
-        stakeAccounts.push({
-          address: account.pubkey.toBase58(),
-          balance: account.account.lamports / LAMPORTS_PER_SOL,
-          balanceLamports:
-            preciseLamports.get(account.pubkey.toBase58()) ?? String(account.account.lamports),
-          delegated: delegated,
-          state: 'inactive',
-          rentExemptReserve: meta.rentExemptReserve / LAMPORTS_PER_SOL,
-        });
-      }
-    }
-
-    return stakeAccounts;
-  } catch (error) {
-    console.error('Error fetching stake accounts:', error);
-    return [];
-  }
+  return accounts
+    .map(({ pubkey, account }) =>
+      toStakeAccountInfo(pubkey, account, clock, preciseLamports.get(pubkey.toBase58()))
+    )
+    .filter((info): info is StakeAccountInfo => info !== null);
 }
 
+/** How many stake-only accounts get a detailed read. Anyone can create more. */
+const MAX_STAKE_ONLY_ACCOUNTS = 20;
+
+/**
+ * Stake accounts that the vault can delegate and unstake, but that another key
+ * can withdraw. Returns the largest ones and the number of all of them. Throws
+ * when a read fails.
+ */
+export async function getStakeOnlyAccounts(
+  connection: Connection,
+  vaultAddress: PublicKey
+): Promise<{ accounts: StakeAccountInfo[]; total: number }> {
+  const vault = vaultAddress.toBase58();
+  const all = await connection.getProgramAccounts(StakeProgram.programId, {
+    dataSlice: { offset: WITHDRAWER_OFFSET, length: 32 },
+    filters: [{ memcmp: { offset: STAKER_OFFSET, bytes: vault } }],
+  });
+  const stakeOnly = all
+    .filter(({ account }) => !vaultAddress.toBuffer().equals(account.data))
+    .sort((a, b) => b.account.lamports - a.account.lamports);
+  if (stakeOnly.length === 0) return { accounts: [], total: 0 };
+
+  const largest = stakeOnly.slice(0, MAX_STAKE_ONLY_ACCOUNTS).map(({ pubkey }) => pubkey);
+  const { value } = await connection.getMultipleParsedAccounts([...STAKE_CLOCK_KEYS, ...largest]);
+  const clock = parseStakeClock(value);
+  const accounts = largest
+    .map((pubkey, i) => {
+      const account = value[STAKE_CLOCK_KEYS.length + i];
+      return account && toStakeAccountInfo(pubkey, account, clock);
+    })
+    // An account can close or change its authorities between the two reads.
+    .filter(
+      (info): info is StakeAccountInfo => info?.staker === vault && info.withdrawer !== vault
+    );
+  return { accounts, total: stakeOnly.length };
+}
+
+/**
+ * Creates a stake account with a seed, so the vault needs no other signature.
+ *
+ * This is not `StakeProgram.createAccountWithSeed`, which fails when the address
+ * already holds lamports. The address is public while the proposal waits, so
+ * anyone could send lamports to it. A transfer and an allocate work either way.
+ */
 export async function createStakeAccountWithSeedInstructions(
   vaultAddress: PublicKey,
   seed: string,
-  lamports: number
+  lamports: number | bigint
 ): Promise<{ instructions: TransactionInstruction[]; stakeAccount: PublicKey }> {
-  // Create stake account with seed - this allows the vault to create the account without needing another signature
   const stakeAccount = await PublicKey.createWithSeed(vaultAddress, seed, StakeProgram.programId);
 
-  const authorized = new Authorized(vaultAddress, vaultAddress);
-  const lockup = new Lockup(0, 0, vaultAddress);
-
-  const instructions = StakeProgram.createAccountWithSeed({
-    fromPubkey: vaultAddress,
-    stakePubkey: stakeAccount,
-    basePubkey: vaultAddress,
-    seed,
-    authorized,
-    lockup,
-    lamports,
-  }).instructions;
+  const instructions = [
+    SystemProgram.transfer({
+      fromPubkey: vaultAddress,
+      toPubkey: stakeAccount,
+      lamports: typeof lamports === 'bigint' ? lamports : BigInt(Math.round(lamports)),
+    }),
+    // Also makes the stake program the owner.
+    SystemProgram.allocate({
+      accountPubkey: stakeAccount,
+      basePubkey: vaultAddress,
+      seed,
+      space: StakeProgram.space,
+      programId: StakeProgram.programId,
+    }),
+    StakeProgram.initialize({
+      stakePubkey: stakeAccount,
+      authorized: new Authorized(vaultAddress, vaultAddress),
+      lockup: new Lockup(0, 0, vaultAddress),
+    }),
+  ];
 
   return { instructions, stakeAccount };
 }
@@ -334,10 +452,11 @@ function parseEpoch(value: unknown): number | undefined {
  * (from `getStakeActivation` / the client-side activation calc), so it is the
  * correct gate. The residual epoch-boundary race (RPC reporting `inactive` an
  * epoch early) is caught by the pre-proposal simulation, which runs the real
- * withdraw against live chain state before anyone signs.
+ * withdraw against live chain state before anyone signs. The vault must also be
+ * the withdrawer, with no lockup in force.
  */
 export function isStakeCloseable(account: StakeAccountInfo): boolean {
-  return account.state === 'inactive';
+  return account.state === 'inactive' && canVaultWithdraw(account);
 }
 
 /**
@@ -348,9 +467,11 @@ export function isStakeCloseable(account: StakeAccountInfo): boolean {
  * Uses exact integer lamports (never `float * 1e9`), because the close path is
  * gated on `lamports == balance` exactly: an amount even one lamport short is
  * treated as a partial withdrawal and reverts with `InsufficientFunds` for
- * leaving less than the rent reserve. An inactive account's balance is stable
- * (it earns no rewards), so this exact value stays valid through the
- * sign→execute delay.
+ * leaving less than the rent reserve. An inactive account earns no rewards, but
+ * anyone can send lamports to it, so this value can become wrong before the
+ * proposal executes. Nothing here can prevent that: the approval card compares
+ * the amount with the live balance, and a withdrawal that leaves the reserve
+ * keeps working.
  *
  * Precondition: `isStakeCloseable(account)` (fully inactive / effective stake 0).
  */
@@ -411,11 +532,16 @@ export function getCompatibleMergeAccounts(
   destinationAccount: StakeAccountInfo,
   allAccounts: StakeAccountInfo[]
 ): StakeAccountInfo[] {
+  // Both accounts must have the same authorities and no lockup in force
+  if (!canVaultWithdraw(destinationAccount)) return [];
+
   return allAccounts.filter((sourceAccount) => {
     // Can't merge with itself
     if (sourceAccount.address === destinationAccount.address) {
       return false;
     }
+
+    if (!canVaultWithdraw(sourceAccount)) return false;
 
     // Must have same validator if both are active/activating
     const bothActiveOrActivating =

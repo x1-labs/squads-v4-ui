@@ -1,30 +1,17 @@
 import { useMutation, useQueryClient, useSuspenseQuery } from '@tanstack/react-query';
 import { SavedSquad, SquadConfig } from '@/types/squad';
 import { mergeEnvSquadsWithSaved, isEnvSquad, getEnvSquadLabel } from '@/lib/envSquads';
+import { parseSquadConfig, withSquad } from '@/lib/squadConfig';
 
 const SQUADS_STORAGE_KEY = 'x-squads-config';
 
 const getSquadConfig = (): SquadConfig => {
-  let savedSquads: SavedSquad[] = [];
-  let selectedSquad: string | null = null;
-
-  if (typeof window !== 'undefined') {
-    const stored = localStorage.getItem(SQUADS_STORAGE_KEY);
-    if (stored) {
-      try {
-        const config = JSON.parse(stored);
-        savedSquads = config.squads || [];
-        selectedSquad = config.selectedSquad || null;
-      } catch (e) {
-        console.error('Failed to parse squad config:', e);
-      }
-    }
-  }
+  const stored =
+    typeof window !== 'undefined' ? localStorage.getItem(SQUADS_STORAGE_KEY) : null;
+  const { squads, selectedSquad } = parseSquadConfig(stored);
 
   // Merge environment squads with saved squads
-  const mergedSquads = mergeEnvSquadsWithSaved(savedSquads);
-
-  return { squads: mergedSquads, selectedSquad };
+  return { squads: mergeEnvSquadsWithSaved(squads), selectedSquad };
 };
 
 const saveSquadConfig = (config: SquadConfig) => {
@@ -49,35 +36,16 @@ export const useSquadConfig = () => {
 
   const addSquad = useMutation({
     mutationFn: async (squad: Omit<SavedSquad, 'addedAt' | 'fromEnv'>) => {
-      const config = getSquadConfig();
-      
       // Check if there's an environment label for this address
       const envLabel = getEnvSquadLabel(squad.address);
-      
-      const newSquad: SavedSquad = {
+
+      const config = withSquad(getSquadConfig(), {
         ...squad,
         // Use environment label if available and no custom name was provided
         name: squad.name || envLabel || `Squad ${squad.address.slice(0, 4)}...${squad.address.slice(-4)}`,
         addedAt: Date.now(),
         fromEnv: false,
-      };
-
-      // Check if squad already exists
-      const existingIndex = config.squads.findIndex((s: SavedSquad) => s.address === squad.address);
-      if (existingIndex >= 0) {
-        // Don't overwrite env squads
-        if (config.squads[existingIndex].fromEnv) {
-          return config;
-        }
-        config.squads[existingIndex] = newSquad;
-      } else {
-        config.squads.push(newSquad);
-      }
-
-      // If no squad is selected, select this one
-      if (!config.selectedSquad) {
-        config.selectedSquad = newSquad.address;
-      }
+      });
 
       saveSquadConfig(config);
       return config;

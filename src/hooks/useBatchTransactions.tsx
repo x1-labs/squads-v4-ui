@@ -1,5 +1,9 @@
-import { createContext, useContext, useState, useCallback, useMemo, ReactNode } from 'react';
+import { createContext, useContext, ReactNode } from 'react';
 import { TransactionInstruction } from '@solana/web3.js';
+import type { Queued } from '@/lib/scopedQueue';
+import { useMultisigData } from './useMultisigData';
+import { useCurrentScope, useScopedQueue } from './useScopedQueue';
+import type { ScopedQueue } from './useScopedQueue';
 
 export type BatchItemType =
   | 'unstake'
@@ -10,8 +14,7 @@ export type BatchItemType =
   | 'merge'
   | 'custom';
 
-export interface BatchItem {
-  id: string;
+export interface BatchItem extends Queued {
   type: BatchItemType;
   label: string;
   description: string;
@@ -22,69 +25,47 @@ export interface BatchItem {
 /** Max inner instructions that fit in a single vault transaction (2 delegates = 6 works, 3 = 9 fails) */
 export const MAX_BATCH_INSTRUCTIONS = 6;
 
-interface BatchTransactionsContextType {
-  items: BatchItem[];
-  addItem: (item: Omit<BatchItem, 'id'>) => boolean;
-  removeItem: (id: string) => void;
-  clearAll: () => void;
-  itemCount: number;
-  instructionCount: number;
-  remainingInstructions: number;
-}
+const instructionCountOf = (items: Pick<BatchItem, 'instructions'>[]) =>
+  items.reduce((sum, item) => sum + item.instructions.length, 0);
 
-const BatchTransactionsContext = createContext<BatchTransactionsContextType | null>(null);
+const fits = (sameScope: BatchItem[], item: Omit<BatchItem, 'id'>) =>
+  instructionCountOf([...sameScope, item]) <= MAX_BATCH_INSTRUCTIONS;
 
-let nextId = 1;
+const BatchTransactionsContext = createContext<ScopedQueue<BatchItem> | null>(null);
 
 export function BatchTransactionsProvider({ children }: { children: ReactNode }) {
-  const [items, setItems] = useState<BatchItem[]>([]);
-
-  const addItem = useCallback((item: Omit<BatchItem, 'id'>): boolean => {
-    let added = false;
-    setItems((prev) => {
-      const currentIxCount = prev.reduce((sum, i) => sum + i.instructions.length, 0);
-      if (currentIxCount + item.instructions.length > MAX_BATCH_INSTRUCTIONS) return prev;
-      const id = `batch-${nextId++}-${Date.now()}`;
-      added = true;
-      return [...prev, { ...item, id }];
-    });
-    return added;
-  }, []);
-
-  const removeItem = useCallback((id: string) => {
-    setItems((prev) => prev.filter((item) => item.id !== id));
-  }, []);
-
-  const clearAll = useCallback(() => {
-    setItems([]);
-  }, []);
-
-  const instructionCount = useMemo(
-    () => items.reduce((sum, item) => sum + item.instructions.length, 0),
-    [items]
-  );
-
+  const queue = useScopedQueue<BatchItem>(fits);
   return (
-    <BatchTransactionsContext.Provider
-      value={{
-        items,
-        addItem,
-        removeItem,
-        clearAll,
-        itemCount: items.length,
-        instructionCount,
-        remainingInstructions: Math.max(0, MAX_BATCH_INSTRUCTIONS - instructionCount),
-      }}
-    >
-      {children}
-    </BatchTransactionsContext.Provider>
+    <BatchTransactionsContext.Provider value={queue}>{children}</BatchTransactionsContext.Provider>
   );
 }
 
+/**
+ * The instruction queue of the selected vault, under the current Settings. The
+ * instructions name the vault that must sign them, so unlike a proposal queue
+ * this one is also separate for each vault of a squad.
+ */
 export function useBatchTransactions() {
-  const context = useContext(BatchTransactionsContext);
-  if (!context) {
+  const queue = useContext(BatchTransactionsContext);
+  if (!queue) {
     throw new Error('useBatchTransactions must be used within a BatchTransactionsProvider');
   }
-  return context;
+  const squadScope = useCurrentScope();
+  const { vaultIndex } = useMultisigData();
+  const scopeOf = (vault: number) => `${squadScope}|${vault}`;
+  const items =
+    squadScope === null ? [] : queue.items.filter((item) => item.scope === scopeOf(vaultIndex));
+  const instructionCount = instructionCountOf(items);
+
+  return {
+    items,
+    addItem: (item: Omit<BatchItem, 'id' | 'scope'>): boolean =>
+      squadScope !== null && queue.addItems([{ ...item, scope: scopeOf(item.vaultIndex) }]) === 1,
+    removeItem: (id: string) => queue.removeItems([id]),
+    removeItems: queue.removeItems,
+    clearAll: () => queue.clearScope(scopeOf(vaultIndex)),
+    itemCount: items.length,
+    instructionCount,
+    remainingInstructions: Math.max(0, MAX_BATCH_INSTRUCTIONS - instructionCount),
+  };
 }

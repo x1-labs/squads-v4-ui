@@ -9,10 +9,11 @@ import { useWalletModal } from '@solana/wallet-adapter-react-ui';
 import { useQueryClient } from '@tanstack/react-query';
 import { useAccess, useCanVote } from '@/hooks/useAccess';
 import { toast } from 'sonner';
-import { submitBatchApprovals, ApprovalItem } from '@/lib/transaction/batchApprovals';
+import { submitBatchApprovals } from '@/lib/transaction/batchApprovals';
+import { planBatchApprovals } from '@/lib/transaction/batchPlan';
 import { NEEDS_VOTE } from '@/lib/transaction/proposalInstructions';
 import { PublicKey } from '@solana/web3.js';
-import * as multisig from '@sqds/multisig';
+import { LeftOutReason, leftOutById, leftOutMessage } from './leftOut';
 import {
   X,
   Trash2,
@@ -32,7 +33,7 @@ interface Progress {
 }
 
 export function BatchApprovalPanel() {
-  const { items, removeItem, clearAll, itemCount } = useBatchApprovals();
+  const { items, removeItem, removeItems, clearAll, itemCount } = useBatchApprovals();
   const { connection, programId, multisigAddress } = useMultisigData();
   const wallet = useWallet();
   const walletModal = useWalletModal();
@@ -41,8 +42,9 @@ export function BatchApprovalPanel() {
   const canVote = useCanVote();
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [progress, setProgress] = useState<Progress | null>(null);
+  const [leftOutReasons, setLeftOutReasons] = useState<Record<string, string>>({});
 
-  if (itemCount === 0) {
+  if (!multisigAddress || itemCount === 0) {
     return null;
   }
 
@@ -57,7 +59,7 @@ export function BatchApprovalPanel() {
       return;
     }
 
-    if (!multisigAddress || !programId) {
+    if (!programId) {
       toast.error('No multisig selected');
       return;
     }
@@ -66,60 +68,26 @@ export function BatchApprovalPanel() {
     setProgress({ currentStep: 'preparing' });
 
     try {
-      // Filter out already-approved transactions
-      const multisigPubkey = new PublicKey(multisigAddress);
-      const approvalChecks = await Promise.all(
-        items.map(async (item) => {
-          const [proposalPda] = multisig.getProposalPda({
-            multisigPda: multisigPubkey,
-            transactionIndex: BigInt(item.transactionIndex),
-            programId,
-          });
-          try {
-            const proposal = await multisig.accounts.Proposal.fromAccountAddress(
-              connection as any,
-              proposalPda
-            );
-            const alreadyApproved = proposal.approved?.some((m: PublicKey) =>
-              wallet.publicKey ? m.equals(wallet.publicKey) : false
-            );
-            return { item, alreadyApproved, status: proposal.status.__kind };
-          } catch {
-            // Proposal doesn't exist yet, needs to be created
-            return { item, alreadyApproved: false, status: 'None' };
-          }
-        })
-      );
-
-      const eligibleItems: ApprovalItem[] = approvalChecks
-        .filter((check) => !check.alreadyApproved)
-        .map((check) => ({
-          transactionIndex: check.item.transactionIndex,
-          proposalStatus: check.status,
-        }));
-
-      if (eligibleItems.length === 0) {
-        toast.info('All proposals already approved');
-        clearAll();
-        return;
-      }
-
-      if (eligibleItems.length < items.length) {
-        toast.info(`Skipping ${items.length - eligibleItems.length} already-approved proposals`);
-      }
-
-      await submitBatchApprovals(
-        eligibleItems,
+      // Proposals can change while they wait in the queue, so look again. What
+      // cannot be approved stays queued, with the reason, before the wallet asks.
+      const { ready, leftOut } = await planBatchApprovals(items, {
         connection,
-        multisigAddress,
+        multisigPda: new PublicKey(multisigAddress),
         programId,
-        wallet,
-        (step) => setProgress({ currentStep: step })
-      );
+        member: wallet.publicKey,
+      });
+      setLeftOutReasons(leftOutById(leftOut));
+      if (leftOut.length > 0) toast.warning(leftOutMessage(leftOut.length));
 
-      setProgress({ currentStep: 'done' });
-      toast.success(`Approved ${eligibleItems.length} proposals`);
-      clearAll();
+      if (ready.length > 0) {
+        await submitBatchApprovals(ready, connection, multisigAddress, programId, wallet, (step) =>
+          setProgress({ currentStep: step })
+        );
+
+        setProgress({ currentStep: 'done' });
+        toast.success(`Approved ${ready.length} ${ready.length === 1 ? 'proposal' : 'proposals'}`);
+        removeItems(ready.map((item) => item.id));
+      }
 
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['transactions'] }),
@@ -184,7 +152,8 @@ export function BatchApprovalPanel() {
           </Button>
         </div>
         <CardDescription>
-          Review and approve multiple proposals in a single transaction.
+          Approve multiple proposals of this squad in a single transaction:{' '}
+          <span className="break-all font-mono">{multisigAddress}</span>
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-3">
@@ -194,6 +163,7 @@ export function BatchApprovalPanel() {
             <BatchApprovalItemRow
               key={item.id}
               item={item}
+              leftOutReason={leftOutReasons[item.id]}
               onRemove={() => removeItem(item.id)}
               disabled={isSubmitting}
             />
@@ -243,10 +213,12 @@ export function BatchApprovalPanel() {
 
 function BatchApprovalItemRow({
   item,
+  leftOutReason,
   onRemove,
   disabled,
 }: {
   item: BatchApprovalItem;
+  leftOutReason?: string;
   onRemove: () => void;
   disabled: boolean;
 }) {
@@ -259,6 +231,7 @@ function BatchApprovalItemRow({
         <div className="min-w-0">
           <p className="truncate text-sm font-medium">#{item.transactionIndex}</p>
           <p className="truncate text-xs text-muted-foreground">{item.label}</p>
+          <LeftOutReason reason={leftOutReason} />
         </div>
       </div>
       <Button

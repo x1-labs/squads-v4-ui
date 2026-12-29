@@ -89,12 +89,13 @@ export function buildWithdrawBatchItem(
   // reserve into the vault in one shot — no rent stranded, no second signing round to
   // sweep dust later. This is valid precisely because the account is fully inactive
   // (effective stake 0); the pre-proposal simulation in submitBatchProposal verifies it
-  // against live chain state before anyone signs, so a not-yet-cooled account can never
-  // slip through and revert the atomic batch after approval.
+  // against live chain state before anyone signs, so a not-yet-cooled account does not
+  // slip through. It cannot see lamports that someone sends to the account later: those
+  // make the close, and with it the whole batch, revert.
   return {
     type: 'withdraw',
     label: `Withdraw & Close ${label}`,
-    description: `${formatBalance(account.balance)} ${nativeSymbol} - ${shortAddress(account.address)}`,
+    description: `${formatBalance(account.balance)} ${nativeSymbol} - ${shortAddress(account.address)} - can fail the batch if the balance changes`,
     instructions: [
       createWithdrawStakeInstruction(
         new PublicKey(account.address),

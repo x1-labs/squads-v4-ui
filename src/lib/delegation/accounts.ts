@@ -1,6 +1,8 @@
 import { Connection, PublicKey } from '@solana/web3.js';
 import delegationProgramIdl from '../idls/delegation_program.json';
 import { createAnchorAccountFetcher } from '../idls/accountFetcher';
+import { explainNull } from '../accountState';
+import type { ReadResult } from '../accountState';
 
 /**
  * Program IDs the delegation program is deployed under. The UI runs against
@@ -112,6 +114,15 @@ const fetchDelegationAccount = createAnchorAccountFetcher(
   'delegation program'
 );
 
+async function readDelegationAccount<T>(
+  connection: Connection,
+  accountName: string,
+  address: PublicKey
+): Promise<ReadResult<T>> {
+  const value = await fetchDelegationAccount<T>(connection, accountName, address);
+  return explainNull(value, connection, address);
+}
+
 /**
  * Fetch the current on-chain `DelegationConfig`. Summaries use this to show
  * what a proposal actually changes rather than only what it sets.
@@ -119,8 +130,8 @@ const fetchDelegationAccount = createAnchorAccountFetcher(
 export function fetchDelegationConfig(
   connection: Connection,
   programId: string
-): Promise<DelegationConfigAccount | null> {
-  return fetchDelegationAccount<DelegationConfigAccount>(
+): Promise<ReadResult<DelegationConfigAccount>> {
+  return readDelegationAccount<DelegationConfigAccount>(
     connection,
     'DelegationConfig',
     getDelegationConfigPda(programId)
@@ -134,8 +145,8 @@ export function fetchDelegationConfig(
 export function fetchClusterInfo(
   connection: Connection,
   programId: string
-): Promise<ClusterInfoAccount | null> {
-  return fetchDelegationAccount<ClusterInfoAccount>(
+): Promise<ReadResult<ClusterInfoAccount>> {
+  return readDelegationAccount<ClusterInfoAccount>(
     connection,
     'ClusterInfo',
     getClusterInfoPda(programId)
@@ -150,8 +161,8 @@ export function fetchClusterInfo(
 export function fetchValidatorInfo(
   connection: Connection,
   validatorPda: string | PublicKey
-): Promise<ValidatorInfoAccount | null> {
-  return fetchDelegationAccount<ValidatorInfoAccount>(
+): Promise<ReadResult<ValidatorInfoAccount>> {
+  return readDelegationAccount<ValidatorInfoAccount>(
     connection,
     'ValidatorInfo',
     toPublicKey(validatorPda)

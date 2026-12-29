@@ -26,6 +26,7 @@ import {
   NATIVE_DECIMALS,
   NATIVE_MINT_KEY,
   PERIOD_LABELS,
+  formatBaseUnits,
   selectedCurrentMembers,
   parseAddressList,
   parseTokenAmount,
@@ -238,6 +239,28 @@ const AddSpendingLimitInput = ({ multisigPda, transactionIndex }: AddSpendingLim
       </div>
       {parsedAmount && 'error' in parsedAmount && (
         <p className="text-xs text-destructive">{parsedAmount.error}</p>
+      )}
+      {parsedAmount && 'amount' in parsedAmount && (
+        <div className="space-y-1 rounded-md border p-2 text-xs">
+          <p>
+            The proposal stores{' '}
+            <span className="break-all font-mono font-semibold">
+              {formatBaseUnits(parsedAmount.amount)}
+            </span>{' '}
+            base units: {amount} {symbol} at {decimals} decimals.
+          </p>
+          {mintKey && (
+            <>
+              <p className="break-all">
+                Mint: <span className="font-mono">{mintKey.toBase58()}</span>
+              </p>
+              <p className="text-muted-foreground">
+                The decimals come from your RPC endpoint. If they are wrong, the limit is wrong.
+                Compare them with the token's documentation or an explorer.
+              </p>
+            </>
+          )}
+        </div>
       )}
 
       <div className="space-y-2">

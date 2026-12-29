@@ -9,7 +9,10 @@
  * that moves lamports (claims, cancels, CPIs) is ignored.
  */
 import type { DecodedInstruction } from '../transaction/simpleDecoder';
+import type { Read } from '../accountState';
+import { accountByName } from '../instructions/args';
 import { toBigInt } from '../utils/anchorValues';
+import type { Absence } from './preflight';
 
 export const SYSTEM_PROGRAM_ID = '11111111111111111111111111111111';
 
@@ -65,4 +68,29 @@ export function priorGrants(prior: DecodedInstruction[], programId: string): Pri
         : null;
   }
   return { count, total };
+}
+
+/** Why the treasury has no value to check; undefined when the read failed or it exists. */
+export function treasuryAbsence(
+  treasury: Read<unknown>,
+  prior: DecodedInstruction[] | undefined,
+  programId: string
+): Absence | undefined {
+  if (treasury !== null) return undefined;
+  const created = (prior ?? []).some((ix) => isInstruction(ix, programId, 'initializetreasury'));
+  return created ? 'created earlier' : 'missing';
+}
+
+/** The same for a grant, by the address the instruction passes. */
+export function grantAbsence(
+  grant: Read<unknown>,
+  prior: DecodedInstruction[] | undefined,
+  programId: string,
+  address: string | undefined
+): Absence | undefined {
+  if (grant !== null) return undefined;
+  const created = (prior ?? []).some(
+    (ix) => isInstruction(ix, programId, 'creategrant') && accountByName(ix, 'grant', 2) === address
+  );
+  return created ? 'created earlier' : 'missing';
 }
