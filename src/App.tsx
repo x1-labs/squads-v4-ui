@@ -4,7 +4,7 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { QueryClient } from '@tanstack/react-query';
 import { AlertTriangle, CheckSquare } from 'lucide-react';
 import { Toaster } from './components/ui/sonner';
-import { SkippedTestDialog } from './components/SkippedTestDialog';
+import { QuestionDialog } from './components/QuestionDialog';
 import TabNav from './components/TabNav';
 import { ThemeProvider } from './contexts/ThemeContext';
 
@@ -56,7 +56,12 @@ const App = () => {
                   <TabNav />
                 </Suspense>
               </NavigationBoundary>
-              <div className="mt-16 space-y-2 p-3 pb-24 pt-4 md:ml-auto md:mt-1 md:w-9/12 md:space-y-4 md:p-8 md:pt-6">
+              {/* tabIndex: QuestionDialog puts the focus here when the last control can't take it */}
+              <div
+                id="page-content"
+                tabIndex={-1}
+                className="mt-16 space-y-2 p-3 pb-24 pt-4 outline-none md:ml-auto md:mt-1 md:w-9/12 md:space-y-4 md:p-8 md:pt-6"
+              >
                 <PageBoundary>
                   <Suspense fallback={<p>Loading...</p>}>
                     <SquadGate>
@@ -79,7 +84,7 @@ const App = () => {
                 </PageBoundary>
               </div>
 
-              <SkippedTestDialog />
+              <QuestionDialog />
               <Toaster
                 expand
                 visibleToasts={3}

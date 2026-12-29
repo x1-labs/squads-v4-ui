@@ -95,7 +95,7 @@ export function BatchPanel() {
         programId,
         wallet,
         canVote,
-        panelSteps((step) => setProgress({ currentStep: step }), 'batch-proposal'),
+        panelSteps((step) => setProgress({ currentStep: step })),
         memo
       );
 

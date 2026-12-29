@@ -87,7 +87,7 @@ export function BatchApprovalPanel() {
           multisigAddress,
           programId,
           wallet,
-          panelSteps((step) => setProgress({ currentStep: step }), 'batch-approvals')
+          panelSteps((step) => setProgress({ currentStep: step }))
         );
 
         setProgress({ currentStep: 'done' });

@@ -79,8 +79,9 @@
 
 /*
  * An open modal dialog sets `pointer-events: none` on <body>, which the toaster
- * inherits. Toasts can carry buttons (e.g. "Sign again"), so keep them
- * clickable above a dialog.
+ * inherits. Then a click on a toast would reach the page behind it and close the
+ * dialog. A toast with a button is still out of reach of the keyboard there: use
+ * `askQuestion` instead.
  */
 [data-sonner-toaster] {
   pointer-events: auto;
