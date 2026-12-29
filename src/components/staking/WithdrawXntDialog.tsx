@@ -29,7 +29,7 @@ import { useProposePermissions } from '@/hooks/useProposePermissions';
 import { DisabledReason } from '@/components/DisabledReason';
 import { createMemoInstruction } from '@/lib/utils/memoInstruction';
 import { useStakePoolProgramId } from '@/hooks/useSettings';
-import { askAboutSkippedTest } from '@/components/SkippedTestToast';
+import { askAboutSkippedTest } from '@/components/SkippedTestDialog';
 import { testVaultInstructions } from '@/lib/transaction/simulateVaultInstructions';
 import { fetchWithdrawSolContext, type WithdrawSolContext } from '@/lib/staking/withdrawSolContext';
 import {
@@ -187,7 +187,7 @@ export function WithdrawXntDialog() {
       // If the simulation can't run (RPC hiccup), the member decides.
       await testVaultInstructions(connection, wallet.publicKey, withdrawInstructions, {
         describeError: describeWithdrawSolSimulationError,
-        onSkipped: () => askAboutSkippedTest('unstake-transaction'),
+        onSkipped: askAboutSkippedTest,
       });
 
       // Create the transaction message for the vault

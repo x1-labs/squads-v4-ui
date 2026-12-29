@@ -30,7 +30,7 @@ import { useProposePermissions } from '@/hooks/useProposePermissions';
 import { DisabledReason } from '@/components/DisabledReason';
 import { createMemoInstruction } from '@/lib/utils/memoInstruction';
 import { useStakePoolProgramId } from '@/hooks/useSettings';
-import { askAboutSkippedTest } from '@/components/SkippedTestToast';
+import { askAboutSkippedTest } from '@/components/SkippedTestDialog';
 import { testVaultInstructions } from '@/lib/transaction/simulateVaultInstructions';
 import {
   createDepositSolInstruction,
@@ -175,7 +175,7 @@ export function DepositXntDialog() {
       // If the simulation can't run (RPC hiccup), the member decides.
       await testVaultInstructions(connection, wallet.publicKey, depositInstructions, {
         describeError: describeDepositSolSimulationError,
-        onSkipped: () => askAboutSkippedTest('stake-transaction'),
+        onSkipped: askAboutSkippedTest,
       });
 
       const blockhash = (await connection.getLatestBlockhash()).blockhash;

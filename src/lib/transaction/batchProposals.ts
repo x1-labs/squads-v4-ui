@@ -9,7 +9,7 @@ import {
   testVaultInstructions,
   describeVaultSimulationError,
 } from '~/lib/transaction/simulateVaultInstructions';
-import { askAboutSkippedTest } from '~/components/SkippedTestToast';
+import { askAboutSkippedTest } from '~/components/SkippedTestDialog';
 
 export interface BatchProposalItem {
   instructions: TransactionInstruction[];
@@ -77,7 +77,7 @@ export async function submitBatchProposal(
   // decides, so it can't hard-block a proposal that would otherwise succeed.
   await testVaultInstructions(connection, wallet.publicKey, allInstructions, {
     describeError: describeVaultSimulationError,
-    onSkipped: () => askAboutSkippedTest(),
+    onSkipped: askAboutSkippedTest,
   });
 
   const blockhash = (await connection.getLatestBlockhash()).blockhash;

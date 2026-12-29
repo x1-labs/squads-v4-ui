@@ -1,5 +1,5 @@
 import { AlertTriangle } from 'lucide-react';
-import { askInToast } from './askInToast';
+import { toast } from 'sonner';
 import { Button } from './ui/button';
 
 type SignAgainToastProps = {
@@ -33,15 +33,36 @@ const SignAgainToast = ({ signMs, onSignAgain, onDismiss }: SignAgainToastProps)
 );
 
 /**
- * Ask whether to sign again after an expired signature. Resolves true on "Sign
- * again" and false if the toast is dismissed any other way.
+ * Ask whether to sign again after an expired signature. The question gets its
+ * own toast, and the pipeline's progress toast (`progressId`) is cleared while
+ * it is open, so the two never show at once. Resolves true on "Sign again" and
+ * false if the toast is dismissed any other way.
  */
 export function askToSignAgain(progressId: string | number, signMs: number): Promise<boolean> {
-  return askInToast(progressId, 'sign-again', false, (answer) => (
-    <SignAgainToast
-      signMs={signMs}
-      onSignAgain={() => answer(true)}
-      onDismiss={() => answer(false)}
-    />
-  ));
+  const id = `${progressId}-sign-again`;
+  toast.dismiss(progressId);
+  return new Promise((resolve) => {
+    let settled = false;
+    const settle = (value: boolean) => {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+      toast.dismiss(id);
+    };
+    toast.custom(
+      () => (
+        <SignAgainToast
+          signMs={signMs}
+          onSignAgain={() => settle(true)}
+          onDismiss={() => settle(false)}
+        />
+      ),
+      {
+        id,
+        duration: Infinity,
+        onDismiss: () => settle(false),
+        onAutoClose: () => settle(false),
+      }
+    );
+  });
 }

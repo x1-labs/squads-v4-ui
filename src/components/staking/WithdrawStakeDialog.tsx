@@ -40,7 +40,7 @@ import {
   lamportsToInput,
   toLamports,
 } from '@/lib/staking/withdrawCheck';
-import { askAboutSkippedTest } from '@/components/SkippedTestToast';
+import { askAboutSkippedTest } from '@/components/SkippedTestDialog';
 import {
   testVaultInstructions,
   describeVaultSimulationError,
@@ -213,7 +213,7 @@ export function WithdrawStakeDialog({
     // hiccup), the member decides, so it can't block a withdrawal that would succeed.
     await testVaultInstructions(connection, wallet.publicKey, instructions, {
       describeError: describeVaultSimulationError,
-      onSkipped: () => askAboutSkippedTest('transaction'),
+      onSkipped: askAboutSkippedTest,
     });
 
     const multisigInfo = await multisig.accounts.Multisig.fromAccountAddress(
