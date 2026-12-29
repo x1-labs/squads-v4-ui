@@ -38,8 +38,7 @@ const DialogContent = React.forwardRef<
     <DialogPrimitive.Content
       ref={ref as React.Ref<HTMLDivElement>}
       onInteractOutside={(event) => {
-        // A click on a toast (e.g. "Sign again" while this dialog's send is
-        // in flight) is not a click away from the dialog.
+        // A click on a toast is not a click away from the dialog.
         const target = event.target as Element | null;
         if (target?.closest?.('[data-sonner-toaster]')) {
           event.preventDefault();

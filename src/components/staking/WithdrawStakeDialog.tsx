@@ -40,7 +40,7 @@ import {
   lamportsToInput,
   toLamports,
 } from '@/lib/staking/withdrawCheck';
-import { askAboutSkippedTest } from '@/components/SkippedTestDialog';
+import { askAboutSkippedTest } from '@/components/transactionQuestions';
 import {
   testVaultInstructions,
   describeVaultSimulationError,

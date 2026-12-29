@@ -30,7 +30,7 @@ import { useProposePermissions } from '@/hooks/useProposePermissions';
 import { DisabledReason } from '@/components/DisabledReason';
 import { createMemoInstruction } from '@/lib/utils/memoInstruction';
 import { useStakePoolProgramId } from '@/hooks/useSettings';
-import { askAboutSkippedTest } from '@/components/SkippedTestDialog';
+import { askAboutSkippedTest } from '@/components/transactionQuestions';
 import { testVaultInstructions } from '@/lib/transaction/simulateVaultInstructions';
 import {
   createDepositSolInstruction,

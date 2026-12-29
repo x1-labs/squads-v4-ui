@@ -10,7 +10,7 @@ import {
   testVaultInstructions,
   describeVaultSimulationError,
 } from '~/lib/transaction/simulateVaultInstructions';
-import { askAboutSkippedTest } from '~/components/SkippedTestDialog';
+import { askAboutSkippedTest } from '~/components/transactionQuestions';
 
 export interface BatchProposalItem {
   instructions: TransactionInstruction[];

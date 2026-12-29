@@ -1,5 +1,5 @@
 import { toast } from 'sonner';
-import { askToSignAgain } from '../../components/SignAgainToast';
+import { askToSignAgain } from '../../components/transactionQuestions';
 import type { SendStep, StepReporter } from './signSendAndConfirm';
 
 // 'preparing' is silent: the caller's `toast.promise` loading text covers it.
@@ -13,8 +13,8 @@ const DEFAULT_MESSAGES: Partial<Record<SendStep, string>> = {
  * Every send site used to hand-roll the same closure; the `id` is shared with
  * the caller's `toast.promise`, so success or failure replaces it in place.
  *
- * It also answers the pipeline's "sign again?" question with a toast of its
- * own, so every send site gets the button without wiring it up.
+ * It also answers the pipeline's "sign again?" question with a dialog, so every
+ * send site gets the button without wiring it up.
  */
 export function toastSteps(
   messages: Partial<Record<SendStep, string>> = {},
@@ -24,7 +24,11 @@ export function toastSteps(
     const message = messages[step] ?? DEFAULT_MESSAGES[step];
     if (message) toast.loading(message, { id });
   };
-  report.signAgain = ({ signMs }) => askToSignAgain(id, signMs);
+  report.signAgain = ({ signMs }) => {
+    // Nothing is in progress while the question is open.
+    toast.dismiss(id);
+    return askToSignAgain(signMs);
+  };
   return report;
 }
 
@@ -33,13 +37,13 @@ export type PanelStep = SendStep | 'expired';
 
 /**
  * The same for a panel that shows the progress itself. A plain callback works
- * too, but then nobody asks the user to sign again. `id` names the question.
+ * too, but then nobody asks the user to sign again.
  */
-export function panelSteps(showStep: (step: PanelStep) => void, id: string): StepReporter {
+export function panelSteps(showStep: (step: PanelStep) => void): StepReporter {
   const report: StepReporter = (step) => showStep(step);
   report.signAgain = ({ signMs }) => {
     showStep('expired');
-    return askToSignAgain(id, signMs);
+    return askToSignAgain(signMs);
   };
   return report;
 }

@@ -134,7 +134,7 @@ export function BatchCancelPanel() {
         multisigAddress,
         programId,
         wallet,
-        panelSteps((step) => setProgress({ currentStep: step }), 'batch-cancels')
+        panelSteps((step) => setProgress({ currentStep: step }))
       );
 
       setProgress({ currentStep: 'done' });

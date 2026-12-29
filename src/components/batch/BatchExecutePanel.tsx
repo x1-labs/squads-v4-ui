@@ -85,7 +85,7 @@ export function BatchExecutePanel() {
           multisigAddress,
           programId,
           wallet,
-          panelSteps((step) => setProgress({ currentStep: step }), 'batch-executes')
+          panelSteps((step) => setProgress({ currentStep: step }))
         );
 
         setProgress({ currentStep: 'done' });
