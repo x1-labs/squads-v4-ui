@@ -6,9 +6,10 @@ import { signSendAndConfirmV0 } from '~/lib/transaction/signSendAndConfirm';
 import { addMemoToInstructions } from '~/lib/utils/memoInstruction';
 import { withProposal } from '~/lib/transaction/proposalInstructions';
 import {
-  simulateVaultInstructions,
+  testVaultInstructions,
   describeVaultSimulationError,
 } from '~/lib/transaction/simulateVaultInstructions';
+import { askAboutSkippedTest } from '~/components/SkippedTestToast';
 
 export interface BatchProposalItem {
   instructions: TransactionInstruction[];
@@ -72,19 +73,12 @@ export async function submitBatchProposal(
   // stake that isn't fully cooled down, or a full-balance close whose amount drifted)
   // would revert the whole proposal — after the multisig members already spent their
   // signatures approving it. A genuine revert here means nothing is submitted and no
-  // signatures are wasted. If the simulation itself can't run (RPC hiccup), warn and
-  // proceed rather than hard-block a proposal that would otherwise succeed.
-  const simulation = await simulateVaultInstructions(
-    connection,
-    wallet.publicKey,
-    allInstructions
-  );
-  if (!simulation.ok) {
-    if (simulation.simulated) {
-      throw new Error(describeVaultSimulationError(simulation));
-    }
-    console.warn('Pre-proposal simulation could not run; proceeding without it:', simulation.error);
-  }
+  // signatures are wasted. If the simulation itself can't run (RPC hiccup), the member
+  // decides, so it can't hard-block a proposal that would otherwise succeed.
+  await testVaultInstructions(connection, wallet.publicKey, allInstructions, {
+    describeError: describeVaultSimulationError,
+    onSkipped: () => askAboutSkippedTest(),
+  });
 
   const blockhash = (await connection.getLatestBlockhash()).blockhash;
 

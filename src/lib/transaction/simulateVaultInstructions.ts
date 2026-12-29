@@ -13,7 +13,7 @@ export type VaultSimulationResult =
   // that would also revert the proposal; the caller should block.
   | { ok: false; simulated: true; error: string; logs?: string[] }
   // Simulation could not be run at all (network/RPC error, unsupported options).
-  // The caller should NOT hard-block on this — degrade gracefully.
+  // The caller should NOT hard-block on this, but ask the member.
   | { ok: false; simulated: false; error: string };
 
 /**
@@ -36,8 +36,8 @@ export type VaultSimulationResult =
  *
  * The result distinguishes a genuine simulated revert (`simulated: true` → the
  * caller should block) from an inability to simulate (`simulated: false` → the
- * caller should warn but proceed, so a transient RPC hiccup can't hard-block a
- * withdrawal that would otherwise succeed).
+ * caller should let the member decide, so a transient RPC hiccup can't hard-block
+ * a withdrawal that would otherwise succeed). `testVaultInstructions` does both.
  */
 export async function simulateVaultInstructions(
   connection: Connection,
@@ -72,6 +72,37 @@ export async function simulateVaultInstructions(
     // Could not run the simulation (network/RPC error). Don't treat this as a
     // definitive failure — the caller decides whether to proceed.
     return { ok: false, simulated: false, error: e?.message || String(e) };
+  }
+}
+
+export type SkippedTestAnswer = 'retry' | 'continue' | 'cancel';
+
+/**
+ * Tests the vault's instructions before they become a proposal. Throws when they
+ * would fail. When the test cannot run, the member decides with `onSkipped`: an
+ * RPC problem must not block a withdrawal, but nobody should find out only after
+ * the squad has approved a proposal that fails.
+ */
+export async function testVaultInstructions(
+  connection: Connection,
+  feePayer: PublicKey,
+  instructions: TransactionInstruction[],
+  {
+    describeError,
+    onSkipped,
+  }: {
+    describeError: (result: { error: string; logs?: string[] }) => string;
+    onSkipped: () => Promise<SkippedTestAnswer>;
+  }
+): Promise<void> {
+  for (;;) {
+    const result = await simulateVaultInstructions(connection, feePayer, instructions);
+    if (result.ok) return;
+    if (result.simulated) throw new Error(describeError(result));
+    console.warn('The test before the proposal could not run:', result.error);
+    const answer = await onSkipped();
+    if (answer === 'cancel') throw new Error('Canceled. Nothing was submitted.');
+    if (answer === 'continue') return;
   }
 }
 

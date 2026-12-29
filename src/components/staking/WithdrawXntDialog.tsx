@@ -29,7 +29,8 @@ import { useProposePermissions } from '@/hooks/useProposePermissions';
 import { DisabledReason } from '@/components/DisabledReason';
 import { createMemoInstruction } from '@/lib/utils/memoInstruction';
 import { useStakePoolProgramId } from '@/hooks/useSettings';
-import { simulateVaultInstructions } from '@/lib/transaction/simulateVaultInstructions';
+import { askAboutSkippedTest } from '@/components/SkippedTestToast';
+import { testVaultInstructions } from '@/lib/transaction/simulateVaultInstructions';
 import { fetchWithdrawSolContext, type WithdrawSolContext } from '@/lib/staking/withdrawSolContext';
 import {
   createWithdrawSolInstruction,
@@ -183,21 +184,11 @@ export function WithdrawXntDialog() {
 
       // Simulate against live state before proposing, so an amount the reserve
       // can't cover fails here instead of after the members have approved it.
-      // If the simulation can't run (RPC hiccup), warn and proceed.
-      const simulation = await simulateVaultInstructions(
-        connection,
-        wallet.publicKey,
-        withdrawInstructions
-      );
-      if (!simulation.ok) {
-        if (simulation.simulated) {
-          throw new Error(describeWithdrawSolSimulationError(simulation));
-        }
-        console.warn(
-          'Pre-proposal simulation could not run; proceeding without it:',
-          simulation.error
-        );
-      }
+      // If the simulation can't run (RPC hiccup), the member decides.
+      await testVaultInstructions(connection, wallet.publicKey, withdrawInstructions, {
+        describeError: describeWithdrawSolSimulationError,
+        onSkipped: () => askAboutSkippedTest('unstake-transaction'),
+      });
 
       // Create the transaction message for the vault
       const withdrawMessage = new TransactionMessage({
